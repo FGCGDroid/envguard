@@ -1,0 +1,54 @@
+"""Unit tests for envguard.parser."""
+
+import sys
+from pathlib import Path
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from envguard.parser import parse_env_text
+
+
+class TestParser(unittest.TestCase):
+    def test_parses_basic_and_quoted_entries(self) -> None:
+        payload = (
+            "# comment\n"
+            "PORT=8080\n"
+            'APP_NAME="My Service"\n'
+            "SINGLE='hello # world'\n"
+            "export REGION=us-east-1\n"
+            "MULTILINE=\"line1\\nline2\"\n"
+        )
+        res = parse_env_text(payload)
+        self.assertEqual(res.entries["PORT"].value, "8080")
+        self.assertEqual(res.entries["APP_NAME"].value, "My Service")
+        self.assertEqual(res.entries["SINGLE"].value, "hello # world")
+        self.assertEqual(res.entries["REGION"].value, "us-east-1")
+        self.assertEqual(res.entries["MULTILINE"].value, "line1\nline2")
+        self.assertEqual([f.code for f in res.findings], [])
+
+    def test_reports_malformed_and_invalid_keys(self) -> None:
+        payload = "NO_EQUALS_HERE\n123_BAD=val\nGOOD_KEY=ok\n"
+        res = parse_env_text(payload)
+        codes = [f.code for f in res.findings]
+        self.assertIn("MALFORMED_LINE", codes)
+        self.assertIn("INVALID_KEY", codes)
+        self.assertIn("GOOD_KEY", res.entries)
+
+    def test_reports_duplicate_keys_and_unclosed_quotes(self) -> None:
+        payload = 'KEY=first\nKEY=second\nBROKEN="unclosed\n'
+        res = parse_env_text(payload)
+        codes = [f.code for f in res.findings]
+        self.assertIn("DUPLICATE_KEY", codes)
+        self.assertIn("UNCLOSED_QUOTE", codes)
+        self.assertEqual(res.entries["KEY"].value, "second")
+
+    def test_strips_inline_comment_on_unquoted_value(self) -> None:
+        payload = "HOST=localhost # local dev\n"
+        res = parse_env_text(payload)
+        self.assertEqual(res.entries["HOST"].value, "localhost")
+        self.assertEqual([f.code for f in res.findings], ["INLINE_COMMENT"])
+
+
+if __name__ == "__main__":
+    unittest.main()

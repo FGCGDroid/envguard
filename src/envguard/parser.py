@@ -1,0 +1,188 @@
+"""Parser for .env configuration files with line-level diagnostics."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+
+_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EXPORT_PREFIX = "export "
+
+
+@dataclass(frozen=True)
+class EnvEntry:
+    """Single parsed key-value entry from a .env file."""
+
+    key: str
+    value: str
+    line: int
+    quoted: bool = False
+
+
+@dataclass(frozen=True)
+class Finding:
+    """Diagnostic finding emitted by parsing or auditing a .env file."""
+
+    code: str
+    severity: str  # "error" | "warning" | "info"
+    message: str
+    line: int = 0
+    key: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize finding to a JSON-compatible dictionary."""
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "message": self.message,
+            "line": self.line,
+            "key": self.key,
+        }
+
+
+@dataclass
+class ParseResult:
+    """Result of parsing a .env file or text payload."""
+
+    entries: dict[str, EnvEntry] = field(default_factory=dict)
+    ordered_entries: list[EnvEntry] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+
+
+def _strip_unquoted_comment(raw_value: str) -> tuple[str, bool]:
+    """Strip an inline # comment preceded by whitespace from an unquoted value."""
+    for idx, ch in enumerate(raw_value):
+        if ch == "#" and idx > 0 and raw_value[idx - 1].isspace():
+            return raw_value[:idx].rstrip(), True
+    return raw_value.strip(), False
+
+
+def _unescape_double_quoted(value: str) -> str:
+    """Decode common escape sequences inside double-quoted dotenv strings."""
+    return (
+        value.replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .replace("\\t", "\t")
+        .replace('\\"', '"')
+        .replace("\\\\", "\\")
+    )
+
+
+def _parse_value(raw_value: str, line_no: int, key: str) -> tuple[str, bool, list[Finding]]:
+    """Parse a raw value string and return (value, is_quoted, findings)."""
+    stripped = raw_value.strip()
+    findings: list[Finding] = []
+    if not stripped:
+        return "", False, findings
+
+    quote_char = stripped[0]
+    if quote_char in ('"', "'"):
+        closing_idx = _find_closing_quote(stripped, quote_char)
+        if closing_idx == -1:
+            findings.append(
+                Finding(
+                    code="UNCLOSED_QUOTE",
+                    severity="error",
+                    message=f"Unclosed {quote_char} quote for key '{key}'.",
+                    line=line_no,
+                    key=key,
+                )
+            )
+            return stripped[1:], True, findings
+
+        inner = stripped[1:closing_idx]
+        if quote_char == '"':
+            inner = _unescape_double_quoted(inner)
+        return inner, True, findings
+
+    cleaned, had_comment = _strip_unquoted_comment(stripped)
+    if had_comment:
+        findings.append(
+            Finding(
+                code="INLINE_COMMENT",
+                severity="info",
+                message=f"Unquoted value for '{key}' contains an inline '#' comment.",
+                line=line_no,
+                key=key,
+            )
+        )
+    return cleaned, False, findings
+
+
+def _find_closing_quote(text: str, quote_char: str) -> int:
+    """Find the closing quote index, honoring backslash escapes for double quotes."""
+    escaped = False
+    for idx in range(1, len(text)):
+        ch = text[idx]
+        if quote_char == '"' and ch == "\\" and not escaped:
+            escaped = True
+            continue
+        if ch == quote_char and not escaped:
+            return idx
+        escaped = False
+    return -1
+
+
+def parse_env_text(text: str) -> ParseResult:
+    """Parse dotenv content from a string without mutating os.environ."""
+    result = ParseResult()
+    seen_lines: dict[str, int] = {}
+
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        candidate = stripped[len(_EXPORT_PREFIX) :].lstrip() if stripped.startswith(_EXPORT_PREFIX) else stripped
+        if "=" not in candidate:
+            result.findings.append(
+                Finding(
+                    code="MALFORMED_LINE",
+                    severity="error",
+                    message="Line does not contain a '=' assignment.",
+                    line=line_no,
+                )
+            )
+            continue
+
+        raw_key, raw_value = candidate.split("=", 1)
+        key = raw_key.strip()
+        if not _KEY_PATTERN.match(key):
+            result.findings.append(
+                Finding(
+                    code="INVALID_KEY",
+                    severity="error",
+                    message=f"Invalid environment variable name '{key}'.",
+                    line=line_no,
+                    key=key or None,
+                )
+            )
+            continue
+
+        value, is_quoted, value_findings = _parse_value(raw_value, line_no, key)
+        result.findings.extend(value_findings)
+
+        if key in seen_lines:
+            result.findings.append(
+                Finding(
+                    code="DUPLICATE_KEY",
+                    severity="warning",
+                    message=f"Duplicate key '{key}' (previously defined on line {seen_lines[key]}).",
+                    line=line_no,
+                    key=key,
+                )
+            )
+        seen_lines[key] = line_no
+
+        entry = EnvEntry(key=key, value=value, line=line_no, quoted=is_quoted)
+        result.entries[key] = entry
+        result.ordered_entries.append(entry)
+
+    return result
+
+
+def parse_env_file(path: Path) -> ParseResult:
+    """Read and parse a .env file from disk."""
+    content = path.read_text(encoding="utf-8")
+    return parse_env_text(content)
