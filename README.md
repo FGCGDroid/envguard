@@ -16,17 +16,19 @@ A lightweight, **zero-dependency** Python CLI and library to audit `.env` files,
 
 ## Installation
 
+Install directly from the `v0.2.0` GitHub Release:
+
 ```bash
-pip install envguard-cli
+pip install git+https://github.com/anjalisrgi/envguard.git@v0.2.0
 ```
 
 Or run without installing globally via `uvx`:
 
 ```bash
-uvx --from envguard-cli envguard --help
+uvx --from git+https://github.com/anjalisrgi/envguard.git@v0.2.0 envguard --help
 ```
 
-From source:
+From a local checkout:
 
 ```bash
 pip install -e .
