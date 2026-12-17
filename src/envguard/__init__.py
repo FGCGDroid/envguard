@@ -6,6 +6,7 @@ from envguard.rules import (
     DiffResult,
     audit_env,
     diff_env_files,
+    generate_example,
     is_env_gitignored,
     mask_secret,
     scan_for_secrets,
@@ -19,6 +20,7 @@ __all__ = [
     "ParseResult",
     "audit_env",
     "diff_env_files",
+    "generate_example",
     "is_env_gitignored",
     "mask_secret",
     "parse_env_file",
@@ -26,4 +28,4 @@ __all__ = [
     "scan_for_secrets",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

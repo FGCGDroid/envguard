@@ -1,16 +1,32 @@
 # envguard
 
-A lightweight, **zero-dependency** Python CLI and library to audit `.env` files, detect accidentally exposed API keys/secrets, verify `.env` vs `.env.example` parity, and catch common configuration issues before they hit Git.
+[![CI](https://github.com/anjalisrgi/envguard/actions/workflows/ci.yml/badge.svg)](https://github.com/anjalisrgi/envguard/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+A lightweight, **zero-dependency** Python CLI and library to audit `.env` files, detect accidentally exposed API keys/secrets, verify `.env` vs `.env.example` parity, and generate safe templates before anything hits Git.
 
 ## Features
 
 - **Secret detection (masked output):** Flags real-looking credentials for Anthropic, OpenAI, GitHub, AWS, Google Cloud, Stripe, Slack, and generic high-risk token prefixes while ignoring common placeholders (`changeme`, `your_api_key_here`, `<YOUR_KEY>`, etc.). Secret values are always masked in output.
 - **Schema parity (`diff`):** Compares `.env` against `.env.example` to find missing required keys or undocumented extra keys.
+- **Safe template generation (`generate-example`):** Turns an existing `.env` file into a clean `.env.example`, redacting secrets and sensitive keys (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`, credentials-in-URLs) into placeholders while preserving safe defaults.
 - **Syntax & hygiene checks:** Detects duplicate keys, malformed lines, unquoted values with inline `#` comments, empty values, and checks whether `.env` is ignored in `.gitignore`.
-- **CI-friendly:** Supports `--json` output and `--strict` mode (non-zero exit code on warnings/errors).
+- **CI & pre-commit native:** Supports `--json`, `--format github` workflow annotations, `--strict`, multi-file scanning, `.pre-commit-hooks.yaml`, and a composite GitHub Action (`action.yml`).
 - **Zero runtime dependencies:** Uses only the Python 3.10+ standard library.
 
 ## Installation
+
+```bash
+pip install envguard-cli
+```
+
+Or run without installing globally via `uvx`:
+
+```bash
+uvx --from envguard-cli envguard --help
+```
+
+From source:
 
 ```bash
 pip install -e .
@@ -28,16 +44,45 @@ envguard check --env .env --example .env.example --gitignore .gitignore
 envguard diff --env .env --example .env.example
 ```
 
-### Scan any dotenv or example file for real-looking secrets
+### Scan one or more dotenv/example files for real-looking secrets
 ```bash
-envguard scan-secrets .env.example --json
+envguard scan-secrets .env.example .env.staging --strict --json
+```
+
+### Generate a redacted `.env.example` from `.env`
+```bash
+envguard generate-example --env .env --out .env.example
+```
+
+## Pre-commit Hook
+
+Add to `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/anjalisrgi/envguard
+    rev: v0.2.0
+    hooks:
+      - id: envguard-scan-secrets
+```
+
+## GitHub Actions
+
+Run directly in any workflow:
+
+```yaml
+- uses: anjalisrgi/envguard@v0.2.0
+  with:
+    mode: scan-secrets
+    files: .env.example
+    strict: "true"
 ```
 
 ## Python Library Usage
 
 ```python
 from pathlib import Path
-from envguard import audit_env, diff_env_files, scan_for_secrets
+from envguard import audit_env, diff_env_files, generate_example, scan_for_secrets
 
 report = audit_env(
     env_path=Path(".env"),
@@ -47,6 +92,8 @@ report = audit_env(
 
 for finding in report.findings:
     print(f"[{finding.severity}] line {finding.line}: {finding.code} - {finding.message}")
+
+template_text = generate_example(Path(".env"))
 ```
 
 ## Running Tests

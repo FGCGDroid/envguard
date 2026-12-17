@@ -72,6 +72,67 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("No issues found.", buf.getvalue())
 
+    def test_scan_secrets_multiple_files_and_github_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            clean = Path(tmp) / ".env.example"
+            dirty = Path(tmp) / ".env.staging"
+            clean.write_text("PORT=8000\n", encoding="utf-8")
+            fake_gh = "".join(["gh", "p_", "1234567890abcdefGHIJ123456"])
+            dirty.write_text(f"GH_TOKEN={fake_gh}\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = main(["scan-secrets", str(clean), str(dirty), "--format", "github"])
+
+            self.assertEqual(rc, 1)
+            out = buf.getvalue()
+            self.assertIn("::error file=", out)
+            self.assertIn("SECRET_GITHUB_TOKEN", out)
+            self.assertNotIn(fake_gh, out)
+
+    def test_generate_example_cli_writes_and_respects_force(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / ".env"
+            out_file = root / ".env.example"
+            env_file.write_text("PORT=8000\nAPI_KEY=secret123456\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc1 = main(["generate-example", "--env", str(env_file), "--out", str(out_file)])
+            self.assertEqual(rc1, 0)
+            written = out_file.read_text(encoding="utf-8")
+            self.assertIn("PORT=8000", written)
+            self.assertIn("API_KEY=your_api_key_here", written)
+
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc2 = main(["generate-example", "--env", str(env_file), "--out", str(out_file)])
+            self.assertEqual(rc2, 1)
+            self.assertIn("--force", err_buf.getvalue())
+
+            buf3 = io.StringIO()
+            with contextlib.redirect_stdout(buf3):
+                rc3 = main([
+                    "generate-example",
+                    "--env",
+                    str(env_file),
+                    "--out",
+                    str(out_file),
+                    "--redact-all",
+                    "--force",
+                ])
+            self.assertEqual(rc3, 0)
+            self.assertIn("PORT=your_port_here", out_file.read_text(encoding="utf-8"))
+
+    def test_repo_hooks_and_action_manifests_exist(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        hooks = (root / ".pre-commit-hooks.yaml").read_text(encoding="utf-8")
+        action = (root / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("envguard-scan-secrets", hooks)
+        self.assertIn("entry: envguard scan-secrets", hooks)
+        self.assertIn('using: "composite"', action)
+
 
 if __name__ == "__main__":
     unittest.main()

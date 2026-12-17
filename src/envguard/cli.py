@@ -9,18 +9,49 @@ import sys
 
 from envguard import __version__
 from envguard.parser import Finding
-from envguard.rules import AuditReport, audit_env, diff_env_files, scan_for_secrets
+from envguard.rules import (
+    AuditReport,
+    audit_env,
+    diff_env_files,
+    generate_example,
+    scan_for_secrets,
+)
 
 
-def _format_findings(findings: list[Finding]) -> str:
+def _format_findings(findings: list[Finding], file_label: str | None = None) -> str:
     """Format diagnostic findings for terminal output."""
     if not findings:
         return "No issues found."
+    prefix = f"{file_label}: " if file_label else ""
     lines = []
     for item in findings:
         loc = f"line {item.line}" if item.line > 0 else "global"
-        lines.append(f"[{item.severity.upper()}] ({loc}) {item.code}: {item.message}")
+        lines.append(f"{prefix}[{item.severity.upper()}] ({loc}) {item.code}: {item.message}")
     return "\n".join(lines)
+
+
+def _escape_github_data(text: str) -> str:
+    """Escape GitHub Actions workflow command annotation payload."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _format_github_annotations(findings: list[Finding], file_path: str) -> str:
+    """Format findings as GitHub Actions workflow command annotations."""
+    lines = []
+    escaped_file = file_path.replace("%", "%25").replace(",", "%2C").replace(":", "%3A")
+    for item in findings:
+        level = "error" if item.severity == "error" else ("warning" if item.severity == "warning" else "notice")
+        line_part = f",line={item.line}" if item.line > 0 else ""
+        msg = _escape_github_data(f"[{item.code}] {item.message}")
+        lines.append(f"::{level} file={escaped_file}{line_part}::{msg}")
+    return "\n".join(lines)
+
+
+def _resolve_output_format(args: argparse.Namespace) -> str:
+    """Resolve output format honoring both --json and --format flags."""
+    if getattr(args, "json", False):
+        return "json"
+    return getattr(args, "format", "text")
 
 
 def _exit_code_for_report(report: AuditReport, strict: bool) -> int:
@@ -37,8 +68,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
         example_path=Path(args.example) if args.example else None,
         gitignore_path=Path(args.gitignore) if args.gitignore else None,
     )
-    if args.json:
+    fmt = _resolve_output_format(args)
+    if fmt == "json":
         print(json.dumps(report.to_dict(), indent=2))
+    elif fmt == "github":
+        annotations = _format_github_annotations(report.findings, str(args.env))
+        if annotations:
+            print(annotations)
     else:
         print(_format_findings(report.findings))
     return _exit_code_for_report(report, args.strict)
@@ -67,23 +103,69 @@ def _cmd_diff(args: argparse.Namespace) -> int:
 
 
 def _cmd_scan_secrets(args: argparse.Namespace) -> int:
-    """Execute the 'scan-secrets' subcommand."""
-    target = Path(args.file)
-    if not target.exists():
-        print(f"Error: file not found: {target}", file=sys.stderr)
+    """Execute the 'scan-secrets' subcommand across one or more files."""
+    targets = [Path(p) for p in args.files]
+    missing = [t for t in targets if not t.exists()]
+    if missing:
+        print(f"Error: file not found: {missing[0]}", file=sys.stderr)
         return 2
 
-    findings = scan_for_secrets(target)
-    if args.json:
-        print(json.dumps({"findings": [f.to_dict() for f in findings]}, indent=2))
-    else:
-        print(_format_findings(findings))
+    per_file: list[tuple[Path, list[Finding]]] = [(t, scan_for_secrets(t)) for t in targets]
+    all_findings = [item for _, flist in per_file for item in flist]
+    fmt = _resolve_output_format(args)
 
-    has_errors = any(f.severity == "error" for f in findings)
-    has_warn = any(f.severity in ("error", "warning") for f in findings)
+    if fmt == "json":
+        if len(targets) == 1:
+            payload = {"findings": [f.to_dict() for f in all_findings]}
+        else:
+            payload = {
+                "findings": [{**f.to_dict(), "file": str(t)} for t, flist in per_file for f in flist],
+                "files": [str(t) for t in targets],
+            }
+        print(json.dumps(payload, indent=2))
+    elif fmt == "github":
+        chunks = [
+            ann for t, flist in per_file if (ann := _format_github_annotations(flist, str(t)))
+        ]
+        if chunks:
+            print("\n".join(chunks))
+    else:
+        if len(targets) == 1:
+            print(_format_findings(all_findings))
+        elif not all_findings:
+            print(f"No issues found across {len(targets)} files.")
+        else:
+            blocks = [
+                _format_findings(flist, file_label=str(t)) for t, flist in per_file if flist
+            ]
+            print("\n".join(blocks))
+
+    has_errors = any(f.severity == "error" for f in all_findings)
+    has_warn = any(f.severity in ("error", "warning") for f in all_findings)
     if args.strict:
         return 1 if has_warn else 0
     return 1 if has_errors else 0
+
+
+def _cmd_generate_example(args: argparse.Namespace) -> int:
+    """Execute the 'generate-example' subcommand."""
+    env_path = Path(args.env)
+    if not env_path.exists():
+        print(f"Error: file not found: {env_path}", file=sys.stderr)
+        return 2
+
+    content = generate_example(env_path, keep_safe_values=not args.redact_all)
+    if args.out is None:
+        print(content, end="")
+        return 0
+
+    out_path = Path(args.out)
+    if out_path.exists() and not args.force:
+        print(f"Error: destination already exists (use --force to overwrite): {out_path}", file=sys.stderr)
+        return 1
+    out_path.write_text(content, encoding="utf-8")
+    print(f"Wrote {out_path}")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -101,6 +183,12 @@ def build_parser() -> argparse.ArgumentParser:
     check_p.add_argument("--gitignore", default=None, help="Optional path to .gitignore")
     check_p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
     check_p.add_argument("--json", action="store_true", help="Output JSON report")
+    check_p.add_argument(
+        "--format",
+        choices=("text", "json", "github"),
+        default="text",
+        help="Output format (default: text)",
+    )
     check_p.set_defaults(func=_cmd_check)
 
     diff_p = subparsers.add_parser("diff", help="Compare keys in .env against .env.example.")
@@ -110,11 +198,31 @@ def build_parser() -> argparse.ArgumentParser:
     diff_p.add_argument("--json", action="store_true", help="Output JSON report")
     diff_p.set_defaults(func=_cmd_diff)
 
-    scan_p = subparsers.add_parser("scan-secrets", help="Scan a file for leaked credentials.")
-    scan_p.add_argument("file", help="Path to file to scan (e.g. .env.example)")
+    scan_p = subparsers.add_parser("scan-secrets", help="Scan one or more files for leaked credentials.")
+    scan_p.add_argument("files", nargs="+", help="Path(s) to scan (e.g. .env.example)")
     scan_p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
     scan_p.add_argument("--json", action="store_true", help="Output JSON report")
+    scan_p.add_argument(
+        "--format",
+        choices=("text", "json", "github"),
+        default="text",
+        help="Output format (default: text)",
+    )
     scan_p.set_defaults(func=_cmd_scan_secrets)
+
+    gen_p = subparsers.add_parser(
+        "generate-example",
+        help="Generate a redacted .env.example template from a .env file.",
+    )
+    gen_p.add_argument("--env", default=".env", help="Source .env file (default: .env)")
+    gen_p.add_argument("--out", default=None, help="Output file path (prints to stdout if omitted)")
+    gen_p.add_argument(
+        "--redact-all",
+        action="store_true",
+        help="Replace all non-empty values with placeholders, not just sensitive keys",
+    )
+    gen_p.add_argument("--force", action="store_true", help="Overwrite existing --out file")
+    gen_p.set_defaults(func=_cmd_generate_example)
 
     return parser
 

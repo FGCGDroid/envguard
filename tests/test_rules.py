@@ -11,6 +11,7 @@ from envguard.parser import EnvEntry
 from envguard.rules import (
     audit_env,
     diff_env_files,
+    generate_example,
     is_env_gitignored,
     is_placeholder,
     mask_secret,
@@ -97,6 +98,37 @@ class TestRules(unittest.TestCase):
             findings = scan_for_secrets(target)
             self.assertEqual(len(findings), 1)
             self.assertEqual(findings[0].code, "SECRET_OPENAI_KEY")
+
+    def test_generate_example_redacts_secrets_and_preserves_safe_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            fake_key = _synth("sk-", "ant-", "api03-", "AbCdEfGhIjKlMnOpQrStUvWxYz1234")
+            env_path.write_text(
+                "\n".join([
+                    "APP_ENV=development",
+                    "PORT=8000",
+                    f"ANTHROPIC_API_KEY={fake_key}",
+                    "JWT_SECRET=supersecretvalue",
+                    "DATABASE_URL=postgres://user:pass@localhost:5432/app",
+                    "EMPTY_SETTING=",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            out = generate_example(env_path)
+            self.assertIn("APP_ENV=development", out)
+            self.assertIn("PORT=8000", out)
+            self.assertIn("ANTHROPIC_API_KEY=your_anthropic_api_key_here", out)
+            self.assertIn("JWT_SECRET=your_jwt_secret_here", out)
+            self.assertIn("DATABASE_URL=your_database_url_here", out)
+            self.assertIn("EMPTY_SETTING=", out)
+            self.assertNotIn(fake_key, out)
+            self.assertNotIn("supersecretvalue", out)
+            self.assertNotIn("postgres://", out)
+
+            redacted_all = generate_example(env_path, keep_safe_values=False)
+            self.assertIn("APP_ENV=your_app_env_here", redacted_all)
+            self.assertIn("PORT=your_port_here", redacted_all)
 
 
 if __name__ == "__main__":

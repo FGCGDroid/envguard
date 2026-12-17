@@ -1,0 +1,8 @@
+- id: envguard-scan-secrets
+  name: envguard scan-secrets
+  description: Audit committed .env* and .env.example files for leaked API keys and syntax issues.
+  entry: envguard scan-secrets
+  language: python
+  files: (^|/)\.env(\..+)?$
+  exclude: (^|/)\.env\.local$
+  require_serial: true
