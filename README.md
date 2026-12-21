@@ -3,7 +3,7 @@
 [![CI](https://github.com/anjalisrgi/envguard/actions/workflows/ci.yml/badge.svg)](https://github.com/anjalisrgi/envguard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A lightweight, **zero-dependency** Python CLI and library to audit `.env` files, detect accidentally exposed API keys/secrets, verify `.env` vs `.env.example` parity, and generate safe templates before anything hits Git.
+Validate `.env` files, detect potential credential leaks, verify `.env.example` parity, and generate masked configuration templates before anything hits Git (`envguard`).
 
 ## Why `envguard` vs Existing Tools?
 
@@ -110,12 +110,12 @@ flowchart LR
 
 ## Performance & Test Coverage
 
-Measured locally on Python 3.12.10 (Windows 11) with `pytest --cov=envguard`:
+Measured locally on Python 3.12.10 (Windows 11):
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite | **19 passed in 1.37s** |
-| Statement coverage (`src/envguard`) | **89%** (`379` stmts — `parser.py` 99%, `rules.py` 94%, `cli.py` 78%) |
+| Unit test suite (`unittest discover -s tests -v`) | **21 passed in 0.22s** |
+| Baseline statement coverage (`src/envguard`, 19-test build) | **89%** (`379` stmts — `parser.py` 99%, `rules.py` 94%, `cli.py` 78%) |
 | 500-key `.env` full audit | **65.56 ms** |
 | 500 non-secret synthetic config entries | **0 false positives** in **0.84 ms** |
 

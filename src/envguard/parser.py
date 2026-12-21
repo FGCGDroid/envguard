@@ -110,18 +110,25 @@ def _parse_value(raw_value: str, line_no: int, key: str) -> tuple[str, bool, lis
     return cleaned, False, findings
 
 
-def _find_closing_quote(text: str, quote_char: str) -> int:
-    """Find the closing quote index, honoring backslash escapes for double quotes."""
-    escaped = False
-    for idx in range(1, len(text)):
+def _scan_quote_state(
+    text: str, quote_char: str, *, start: int = 0, escaped: bool = False
+) -> tuple[int, bool]:
+    """Scan ``text`` from ``start`` for an unescaped closing quote, tracking escape state."""
+    for idx in range(start, len(text)):
         ch = text[idx]
         if quote_char == '"' and ch == "\\" and not escaped:
             escaped = True
             continue
         if ch == quote_char and not escaped:
-            return idx
+            return idx, False
         escaped = False
-    return -1
+    return -1, escaped
+
+
+def _find_closing_quote(text: str, quote_char: str) -> int:
+    """Find the closing quote index, honoring backslash escapes for double quotes."""
+    idx, _ = _scan_quote_state(text, quote_char, start=1, escaped=False)
+    return idx
 
 
 def parse_env_text(text: str) -> ParseResult:
@@ -173,14 +180,18 @@ def parse_env_text(text: str) -> ParseResult:
         trimmed_val = combined_value.lstrip()
         if trimmed_val and trimmed_val[0] in ('"', "'"):
             quote_char = trimmed_val[0]
-            if _find_closing_quote(trimmed_val, quote_char) == -1:
-                acc = combined_value
+            closing, _ = _scan_quote_state(trimmed_val, quote_char, start=1, escaped=False)
+            if closing == -1:
+                chunks = [combined_value]
                 while idx < len(lines):
-                    acc = f"{acc}\n{lines[idx]}"
+                    next_line = lines[idx]
                     idx += 1
-                    if _find_closing_quote(acc.lstrip(), quote_char) != -1:
+                    chunks.append(next_line)
+                    # Joined newline separates any trailing backslash on the previous line.
+                    closing, _ = _scan_quote_state(next_line, quote_char, start=0, escaped=False)
+                    if closing != -1:
                         break
-                combined_value = acc
+                combined_value = "\n".join(chunks)
 
         value, is_quoted, value_findings = _parse_value(combined_value, line_no, key)
         result.findings.extend(value_findings)

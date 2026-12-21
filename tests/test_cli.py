@@ -90,6 +90,36 @@ class TestCLI(unittest.TestCase):
             self.assertIn("SECRET_GITHUB_TOKEN", out)
             self.assertNotIn(fake_gh, out)
 
+    def test_secret_redaction_across_json_text_stderr_and_templates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / ".env"
+            ex_file = root / ".env.example"
+            fake_ant = "".join(["sk-", "ant-", "api03-", "RedactionCheckSecretValue12345"])
+            env_file.write_text(f"ANTHROPIC_API_KEY={fake_ant}\nPORT=8000\n", encoding="utf-8")
+
+            out_json, err_json = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_json), contextlib.redirect_stderr(err_json):
+                rc = main(["scan-secrets", str(env_file), "--json"])
+            self.assertEqual(rc, 1)
+            self.assertNotIn(fake_ant, out_json.getvalue())
+            self.assertNotIn(fake_ant, err_json.getvalue())
+
+            out_txt, err_txt = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_txt), contextlib.redirect_stderr(err_txt):
+                rc_chk = main(["check", "--env", str(env_file)])
+            self.assertEqual(rc_chk, 1)
+            self.assertNotIn(fake_ant, out_txt.getvalue())
+            self.assertNotIn(fake_ant, err_txt.getvalue())
+
+            out_gen, err_gen = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_gen), contextlib.redirect_stderr(err_gen):
+                rc_gen = main(["generate-example", "--env", str(env_file), "--out", str(ex_file)])
+            self.assertEqual(rc_gen, 0)
+            self.assertNotIn(fake_ant, ex_file.read_text(encoding="utf-8"))
+            self.assertNotIn(fake_ant, out_gen.getvalue())
+            self.assertNotIn(fake_ant, err_gen.getvalue())
+
     def test_generate_example_cli_writes_and_respects_force(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

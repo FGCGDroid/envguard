@@ -66,6 +66,14 @@ class TestParser(unittest.TestCase):
         self.assertIn('"mode": "strict"', res.entries["JSON_CFG"].value)
         self.assertEqual(res.entries["AFTER"].value, "ok")
 
+    def test_unterminated_multiline_and_large_multiline_input(self) -> None:
+        large_lines = "\n".join(f"line_{i:04d}_payload" for i in range(1500))
+        payload = f'LARGE_CERT="{large_lines}"\nTRAILING=done\nUNCLOSED="still_open\nsecond_line\n'
+        res = parse_env_text(payload)
+        self.assertEqual(res.entries["TRAILING"].value, "done")
+        self.assertIn("line_1499_payload", res.entries["LARGE_CERT"].value)
+        self.assertIn("UNCLOSED_QUOTE", [f.code for f in res.findings])
+
 
 if __name__ == "__main__":
     unittest.main()
