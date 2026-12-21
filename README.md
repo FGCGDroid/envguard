@@ -5,6 +5,11 @@
 
 A lightweight, **zero-dependency** Python CLI and library to audit `.env` files, detect accidentally exposed API keys/secrets, verify `.env` vs `.env.example` parity, and generate safe templates before anything hits Git.
 
+## Why `envguard` vs Existing Tools?
+
+- **Why not `dotenv-linter` or `gitleaks` separately?** `dotenv-linter` checks syntax formatting without secret detection or safe example generation; Git history secret scanners miss `.env` vs `.env.example` schema drift and missing `.gitignore` entries. `envguard` combines **syntax + secret masking + schema parity + template generation** in one zero-dependency Python CLI.
+- **Who should use it:** Python/backend teams, CI maintainers, and AI app builders sharing `.env.example` contracts cleanly without risking key leaks.
+
 ## Features
 
 - **Secret detection (masked output):** Flags real-looking credentials for Anthropic, OpenAI, GitHub, AWS, Google Cloud, Stripe, Slack, and generic high-risk token prefixes while ignoring common placeholders (`changeme`, `your_api_key_here`, `<YOUR_KEY>`, etc.). Secret values are always masked in output.
