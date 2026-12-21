@@ -56,7 +56,7 @@ envguard scan-secrets .env.example .env.staging --strict --json
 envguard generate-example --env .env --out .env.example
 ```
 
-### Working Demo Output
+### Working Demo & CI Failure Output
 
 Running `envguard check --env .env --example .env.example` catches leaked secrets alongside missing or undocumented keys while masking secret values:
 
@@ -64,6 +64,28 @@ Running `envguard check --env .env --example .env.example` catches leaked secret
 [ERROR] (line 1) SECRET_OPENAI_KEY: Potential OpenAI API key detected in 'OPENAI_API_KEY' (sk-pro...3456).
 [ERROR] (global) MISSING_REQUIRED_KEY: Key 'DATABASE_URL' is defined in .env.example but missing from .env.
 [WARNING] (global) UNDOCUMENTED_KEY: Key 'DEBUG' exists in .env but is not documented in .env.example.
+```
+
+Sample CI workflow annotation output (`envguard check --format github`):
+
+```text
+::error file=.env,line=1::[SECRET_GITHUB_TOKEN] Potential GitHub personal access token detected in 'GITHUB_TOKEN' (ghp_12...1234).
+::error file=.env::[MISSING_REQUIRED_KEY] Key 'DATABASE_URL' is defined in .env.example but missing from .env.
+```
+
+### Docker Integration Example
+
+Validate production environment files in a lightweight CI container before starting Docker Compose services:
+
+```dockerfile
+FROM python:3.12-slim
+RUN pip install --no-cache-dir git+https://github.com/anjalisrgi/envguard.git@v0.2.0
+WORKDIR /app
+COPY .env.example .gitignore ./
+```
+
+```bash
+docker run --rm -v "$PWD:/app:ro" my-envguard-image envguard check --env .env --example .env.example --strict
 ```
 
 ## Architecture
@@ -87,9 +109,10 @@ Measured locally on Python 3.12.10 (Windows 11) with `pytest --cov=envguard`:
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite | **17 passed in 0.64s** |
-| Statement coverage (`src/envguard`) | **89%** (`362` stmts — `parser.py` 99%, `rules.py` 94%, `cli.py` 78%) |
+| Unit test suite | **19 passed in 1.37s** |
+| Statement coverage (`src/envguard`) | **89%** (`379` stmts — `parser.py` 99%, `rules.py` 94%, `cli.py` 78%) |
 | 500-key `.env` full audit | **65.56 ms** |
+| 500 non-secret synthetic config entries | **0 false positives** in **0.84 ms** |
 
 ```bash
 pytest --cov=envguard --cov-report=term-missing -q

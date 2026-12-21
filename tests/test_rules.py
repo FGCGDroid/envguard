@@ -56,6 +56,17 @@ class TestRules(unittest.TestCase):
         self.assertIsNotNone(f3)
         self.assertEqual(f3.code, "SECRET_AWS_ACCESS_KEY")
 
+    def test_false_positive_safe_defaults_are_not_flagged(self) -> None:
+        safe_entries = [
+            EnvEntry("DATABASE_HOST", "postgres.internal.example", 1),
+            EnvEntry("OPENAI_API_KEY", "your_openai_api_key_here", 2),
+            EnvEntry("ANTHROPIC_API_KEY", "<YOUR_ANTHROPIC_KEY>", 3),
+            EnvEntry("GITHUB_TOKEN", "changeme", 4),
+            EnvEntry("PORT", "8080", 5),
+        ]
+        for entry in safe_entries:
+            self.assertIsNone(scan_entry_for_secret(entry), msg=entry.key)
+
     def test_diff_and_full_audit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

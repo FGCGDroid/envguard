@@ -49,6 +49,23 @@ class TestParser(unittest.TestCase):
         self.assertEqual(res.entries["HOST"].value, "localhost")
         self.assertEqual([f.code for f in res.findings], ["INLINE_COMMENT"])
 
+    def test_parses_true_multiline_quoted_values(self) -> None:
+        payload = (
+            'SERVICE_CERT="-----BEGIN CERTIFICATE-----\n'
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n"
+            '-----END CERTIFICATE-----"\n'
+            "JSON_CFG='{\n"
+            '  "mode": "strict"\n'
+            "}'\n"
+            "AFTER=ok\n"
+        )
+        res = parse_env_text(payload)
+        self.assertEqual([f.code for f in res.findings], [])
+        self.assertIn("-----BEGIN CERTIFICATE-----", res.entries["SERVICE_CERT"].value)
+        self.assertEqual(res.entries["SERVICE_CERT"].line, 1)
+        self.assertIn('"mode": "strict"', res.entries["JSON_CFG"].value)
+        self.assertEqual(res.entries["AFTER"].value, "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

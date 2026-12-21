@@ -128,13 +128,22 @@ def parse_env_text(text: str) -> ParseResult:
     """Parse dotenv content from a string without mutating os.environ."""
     result = ParseResult()
     seen_lines: dict[str, int] = {}
+    lines = text.splitlines()
+    idx = 0
 
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+    while idx < len(lines):
+        line_no = idx + 1
+        raw_line = lines[idx]
+        idx += 1
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
 
-        candidate = stripped[len(_EXPORT_PREFIX) :].lstrip() if stripped.startswith(_EXPORT_PREFIX) else stripped
+        candidate = (
+            stripped[len(_EXPORT_PREFIX) :].lstrip()
+            if stripped.startswith(_EXPORT_PREFIX)
+            else stripped
+        )
         if "=" not in candidate:
             result.findings.append(
                 Finding(
@@ -160,7 +169,20 @@ def parse_env_text(text: str) -> ParseResult:
             )
             continue
 
-        value, is_quoted, value_findings = _parse_value(raw_value, line_no, key)
+        combined_value = raw_value
+        trimmed_val = combined_value.lstrip()
+        if trimmed_val and trimmed_val[0] in ('"', "'"):
+            quote_char = trimmed_val[0]
+            if _find_closing_quote(trimmed_val, quote_char) == -1:
+                acc = combined_value
+                while idx < len(lines):
+                    acc = f"{acc}\n{lines[idx]}"
+                    idx += 1
+                    if _find_closing_quote(acc.lstrip(), quote_char) != -1:
+                        break
+                combined_value = acc
+
+        value, is_quoted, value_findings = _parse_value(combined_value, line_no, key)
         result.findings.extend(value_findings)
 
         if key in seen_lines:
