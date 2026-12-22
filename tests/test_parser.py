@@ -2,11 +2,13 @@
 
 import sys
 from pathlib import Path
+import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from envguard.parser import parse_env_text
+from envguard.parser import parse_env_file, parse_env_text
 
 
 class TestParser(unittest.TestCase):
@@ -73,6 +75,59 @@ class TestParser(unittest.TestCase):
         self.assertEqual(res.entries["TRAILING"].value, "done")
         self.assertIn("line_1499_payload", res.entries["LARGE_CERT"].value)
         self.assertIn("UNCLOSED_QUOTE", [f.code for f in res.findings])
+
+    def test_utf8_bom_and_crlf_parsing(self) -> None:
+        raw = "\ufeffAPP_ENV=production\r\nEMPTY=\r\nURL=https://example.com/path#section\r\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / ".env"
+            p.write_bytes(raw.encode("utf-8"))
+            res = parse_env_file(p)
+        self.assertEqual(res.entries["APP_ENV"].value, "production")
+        self.assertEqual(res.entries["EMPTY"].value, "")
+        self.assertEqual(res.entries["URL"].value, "https://example.com/path#section")
+        self.assertEqual([f.code for f in res.findings], [])
+
+    def test_quoted_hash_is_preserved(self) -> None:
+        payload = (
+            "PASSWORD='abc#123'\n"
+            'DOUBLE_HASH="xyz # 789"\n'
+            "URL=https://example.com/path#section\n"
+        )
+        res = parse_env_text(payload)
+        self.assertEqual(res.entries["PASSWORD"].value, "abc#123")
+        self.assertEqual(res.entries["DOUBLE_HASH"].value, "xyz # 789")
+        self.assertEqual(res.entries["URL"].value, "https://example.com/path#section")
+        self.assertEqual([f.code for f in res.findings], [])
+
+    def test_escaped_quotes_inside_multiline_values(self) -> None:
+        payload = (
+            'BANNER="first line\n'
+            'middle \\"quoted\\" segment\n'
+            'escaped_backslash\\\\n_literal\n'
+            'last line"\n'
+            "AFTER=ready\n"
+        )
+        res = parse_env_text(payload)
+        self.assertEqual([f.code for f in res.findings], [])
+        self.assertEqual(
+            res.entries["BANNER"].value,
+            'first line\nmiddle "quoted" segment\nescaped_backslash\\n_literal\nlast line',
+        )
+        self.assertEqual(res.entries["AFTER"].value, "ready")
+
+    def test_large_malformed_input_has_bounded_runtime(self) -> None:
+        lines = ["NO_EQUALS_HERE" if i % 2 == 0 else "123_BAD=value" for i in range(10000)]
+        lines.append('UNCLOSED="never_closed')
+        lines.extend(["MORE_BAD_LINE"] * 5000)
+        payload = "\n".join(lines) + "\n"
+
+        t0 = time.perf_counter()
+        res = parse_env_text(payload)
+        elapsed = time.perf_counter() - t0
+
+        self.assertLess(elapsed, 2.0)
+        codes = {f.code for f in res.findings}
+        self.assertEqual(codes, {"MALFORMED_LINE", "INVALID_KEY", "UNCLOSED_QUOTE"})
 
 
 if __name__ == "__main__":

@@ -58,15 +58,19 @@ def _strip_unquoted_comment(raw_value: str) -> tuple[str, bool]:
     return raw_value.strip(), False
 
 
+_ESCAPE_MAP = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    '"': '"',
+    "\\": "\\",
+}
+_ESCAPE_RE = re.compile(r'\\([nrt"\\])')
+
+
 def _unescape_double_quoted(value: str) -> str:
-    """Decode common escape sequences inside double-quoted dotenv strings."""
-    return (
-        value.replace("\\n", "\n")
-        .replace("\\r", "\r")
-        .replace("\\t", "\t")
-        .replace('\\"', '"')
-        .replace("\\\\", "\\")
-    )
+    """Decode common escape sequences inside double-quoted dotenv strings in a single pass."""
+    return _ESCAPE_RE.sub(lambda m: _ESCAPE_MAP[m.group(1)], value)
 
 
 def _parse_value(raw_value: str, line_no: int, key: str) -> tuple[str, bool, list[Finding]]:
@@ -133,6 +137,8 @@ def _find_closing_quote(text: str, quote_char: str) -> int:
 
 def parse_env_text(text: str) -> ParseResult:
     """Parse dotenv content from a string without mutating os.environ."""
+    if text.startswith("\ufeff"):
+        text = text.removeprefix("\ufeff")
     result = ParseResult()
     seen_lines: dict[str, int] = {}
     lines = text.splitlines()
@@ -217,5 +223,10 @@ def parse_env_text(text: str) -> ParseResult:
 
 def parse_env_file(path: Path) -> ParseResult:
     """Read and parse a .env file from disk."""
-    content = path.read_text(encoding="utf-8")
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"Unable to decode '{path.name}' as UTF-8 at byte offset {exc.start}."
+        ) from None
     return parse_env_text(content)

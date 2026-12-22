@@ -3,7 +3,7 @@
 [![CI](https://github.com/anjalisrgi/envguard/actions/workflows/ci.yml/badge.svg)](https://github.com/anjalisrgi/envguard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Validate `.env` files, detect potential credential leaks, verify `.env.example` parity, and generate masked configuration templates before anything hits Git (`envguard`).
+Validate `.env` files, detect configuration drift, and generate masked environment templates before anything hits Git (`envguard`).
 
 ## Why `envguard` vs Existing Tools?
 
@@ -21,16 +21,16 @@ Validate `.env` files, detect potential credential leaks, verify `.env.example` 
 
 ## Installation
 
-Install directly from the `v0.2.0` GitHub Release:
+Install directly from the `v0.2.1` GitHub Release:
 
 ```bash
-pip install git+https://github.com/anjalisrgi/envguard.git@v0.2.0
+pip install git+https://github.com/anjalisrgi/envguard.git@v0.2.1
 ```
 
 Or run without installing globally via `uvx`:
 
 ```bash
-uvx --from git+https://github.com/anjalisrgi/envguard.git@v0.2.0 envguard --help
+uvx --from git+https://github.com/anjalisrgi/envguard.git@v0.2.1 envguard --help
 ```
 
 From a local checkout:
@@ -84,7 +84,7 @@ Validate production environment files in a lightweight CI container before start
 
 ```dockerfile
 FROM python:3.12-slim
-RUN pip install --no-cache-dir git+https://github.com/anjalisrgi/envguard.git@v0.2.0
+RUN pip install --no-cache-dir git+https://github.com/anjalisrgi/envguard.git@v0.2.1
 WORKDIR /app
 COPY .env.example .gitignore ./
 ```
@@ -102,26 +102,35 @@ flowchart LR
     RULES --> REPORT["AuditReport (masked findings, text / json / github annotations)"]
 ```
 
+## Dotenv Dialect & Compatibility Policy
+
+`envguard` uses an explicit, non-executing dotenv parser (never mutating `os.environ` or running shell interpolation):
+
+| Syntax Example | Parsed Value | Rule / Notes |
+|---|---|---|
+| `export API_KEY="example"` | `"example"` | Optional `export ` prefix is stripped before key parsing |
+| `EMPTY=` | `""` | Valid key with empty string (`EMPTY_VALUE` warning during `audit_env`) |
+| `URL=https://example.com/path#section` | `"https://example.com/path#section"` | Unquoted `#` without preceding whitespace is preserved |
+| `HOST=localhost # local dev` | `"localhost"` | Whitespace + `#` in unquoted values starts an inline comment (`INLINE_COMMENT` info) |
+| `MESSAGE="hello\nworld"` | `"hello\nworld"` (real newline) | Double-quoted strings decode `\n`, `\r`, `\t`, `\"`, and `\\` in a single pass and support multiline blocks |
+| `PASSWORD='abc#123'` | `"abc#123"` | Single-quoted strings preserve `#`, spaces, and escapes literally (including multiline blocks) |
+| UTF-8 BOM & CRLF (`\ufeff...\r\n`) | Stripped cleanly | Leading BOM and `\r\n` line endings are normalized across platforms |
+| Duplicate `KEY` definitions | Last value wins | Emits `DUPLICATE_KEY` warning referencing the prior line number |
+
 ## Design Decisions & Limitations
 
 - **Zero runtime dependencies:** Uses Python 3.10+ standard library only so CI and pre-commit hooks run with fast cold start and zero supply-chain bloat.
 - **Pattern + placeholder filtering:** Built-in detectors cover common provider prefixes while ignoring explicit placeholders (`changeme`, `your_api_key_here`, `<YOUR_KEY>`); project-specific internal token formats that don't match known prefixes or `*KEY`/`*SECRET`/`*TOKEN` heuristics are out of scope unless flagged via schema parity.
-- **Masked output by default:** Secret values are truncated (`prefix...suffix`) across terminal, JSON, and GitHub workflow outputs to prevent log re-exposure.
+- **Masked output across all surfaces:** Secret values are redacted (`prefix...suffix`) across terminal output, JSON reports, GitHub Actions annotations, generated `.env.example` templates, and error/exception messages.
 
 ## Performance & Test Coverage
 
-Measured locally on Python 3.12.10 (Windows 11):
+Measured locally on Python 3.12.10 (Windows 11, 3 warmup + 20 timed trials):
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite (`unittest discover -s tests -v`) | **21 passed in 0.22s** |
-| Baseline statement coverage (`src/envguard`, 19-test build) | **89%** (`379` stmts — `parser.py` 99%, `rules.py` 94%, `cli.py` 78%) |
-| 500-key `.env` full audit | **65.56 ms** |
-| 500 non-secret synthetic config entries | **0 false positives** in **0.84 ms** |
-
-```bash
-pytest --cov=envguard --cov-report=term-missing -q
-```
+| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **29 passed in 0.53s** |
+| 500-key `.env` full audit | **median 8.77 ms** (`p95 9.07 ms`) |
 
 ## Pre-commit Hook
 
@@ -130,7 +139,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/anjalisrgi/envguard
-    rev: v0.2.0
+    rev: v0.2.1
     hooks:
       - id: envguard-scan-secrets
 ```
@@ -140,7 +149,7 @@ repos:
 Run directly in any workflow:
 
 ```yaml
-- uses: anjalisrgi/envguard@v0.2.0
+- uses: anjalisrgi/envguard@v0.2.1
   with:
     mode: scan-secrets
     files: .env.example

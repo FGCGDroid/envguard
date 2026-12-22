@@ -163,6 +163,85 @@ class TestCLI(unittest.TestCase):
         self.assertIn("entry: envguard scan-secrets", hooks)
         self.assertIn('using: "composite"', action)
 
+    def test_secret_never_appears_in_json_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            secret = "".join(["sk-", "proj-", "JsonLeakCheckSecretValue12345678"])
+            env_file.write_text(f"OPENAI_API_KEY={secret}\n", encoding="utf-8")
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc_scan = main(["scan-secrets", str(env_file), "--json"])
+            self.assertEqual(rc_scan, 1)
+            self.assertNotIn(secret, out.getvalue())
+            self.assertNotIn(secret, err.getvalue())
+
+            out_chk, err_chk = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_chk), contextlib.redirect_stderr(err_chk):
+                rc_chk = main(["check", "--env", str(env_file), "--json"])
+            self.assertEqual(rc_chk, 1)
+            self.assertNotIn(secret, out_chk.getvalue())
+            self.assertNotIn(secret, err_chk.getvalue())
+
+    def test_secret_never_appears_in_github_annotations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            secret = "".join(["sk-", "ant-", "api03-", "GithubAnnotationSecret123456"])
+            env_file.write_text(f"ANTHROPIC_API_KEY={secret}\n", encoding="utf-8")
+
+            out_scan, err_scan = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_scan), contextlib.redirect_stderr(err_scan):
+                rc_scan = main(["scan-secrets", str(env_file), "--format", "github"])
+            self.assertEqual(rc_scan, 1)
+            self.assertIn("::error file=", out_scan.getvalue())
+            self.assertNotIn(secret, out_scan.getvalue())
+            self.assertNotIn(secret, err_scan.getvalue())
+
+            out_chk, err_chk = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out_chk), contextlib.redirect_stderr(err_chk):
+                rc_chk = main(["check", "--env", str(env_file), "--format", "github"])
+            self.assertEqual(rc_chk, 1)
+            self.assertIn("::error file=", out_chk.getvalue())
+            self.assertNotIn(secret, out_chk.getvalue())
+            self.assertNotIn(secret, err_chk.getvalue())
+
+    def test_secret_never_appears_in_exception_messages(self) -> None:
+        from envguard.parser import parse_env_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_file = Path(tmp) / ".env.corrupt"
+            secret = "".join(["gh", "p_", "ExceptionLeakCheckSecret9876543210"])
+            bad_file.write_bytes(f"GITHUB_TOKEN={secret}\n".encode("utf-8") + b"\xff\xfe")
+
+            with self.assertRaises(ValueError) as ctx:
+                parse_env_file(bad_file)
+            self.assertNotIn(secret, str(ctx.exception))
+
+    def test_generated_example_never_contains_original_secret(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_file = root / ".env"
+            out_file = root / ".env.example"
+            secret = "".join(["AK", "IA", "1234567890ABCDEF"])
+            db_secret = "super_secret_db_password_99"
+            env_file.write_text(
+                f"AWS_ACCESS_KEY_ID={secret}\n"
+                f"DATABASE_URL=postgres://admin:{db_secret}@db.internal:5432/app\n"
+                "LOG_LEVEL=info\n",
+                encoding="utf-8",
+            )
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = main(["generate-example", "--env", str(env_file), "--out", str(out_file)])
+            self.assertEqual(rc, 0)
+            written = out_file.read_text(encoding="utf-8")
+            self.assertNotIn(secret, written)
+            self.assertNotIn(db_secret, written)
+            self.assertNotIn(secret, out.getvalue())
+            self.assertNotIn(secret, err.getvalue())
+            self.assertIn("LOG_LEVEL=info", written)
+
 
 if __name__ == "__main__":
     unittest.main()
