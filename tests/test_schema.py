@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from envguard.cli import main
-from envguard.parser import parse_env_file
+from envguard.parser import parse_env_file, parse_env_text
 from envguard.rules import audit_env
 from envguard.schema import load_env_schema, validate_against_schema
 
@@ -131,6 +131,223 @@ class TestTypedSchemaValidation(unittest.TestCase):
 
             self.assertEqual(rc_missing, 2)
             self.assertEqual(rc_invalid, 2)
+
+    def test_exact_large_integer_precision_beyond_float53(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema_path = root / "big.yaml"
+            schema_path.write_text(
+                "variables:\n"
+                "  EXACT_ID:\n"
+                "    type: integer\n"
+                "    allowed: [9007199254740992]\n"
+                "    minimum: 9007199254740992\n"
+                "    maximum: 9007199254740992\n",
+                encoding="utf-8",
+            )
+            schema = load_env_schema(schema_path)
+
+            ok_env = parse_env_text("EXACT_ID=9007199254740992\n")
+            self.assertEqual(validate_against_schema(ok_env, schema), [])
+
+            off_by_one_env = parse_env_text("EXACT_ID=9007199254740993\n")
+            findings = validate_against_schema(off_by_one_env, schema)
+            codes = {f.code for f in findings}
+            self.assertIn("SCHEMA_DISALLOWED_VALUE", codes)
+            self.assertIn("SCHEMA_OUT_OF_RANGE", codes)
+
+    def test_port_upper_boundaries_accept_65535_and_reject_65536_and_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema_path = root / "ports.yaml"
+            schema_path.write_text(
+                "variables:\n"
+                "  LOW_PORT:\n"
+                "    type: port\n"
+                "  HIGH_PORT:\n"
+                "    type: port\n",
+                encoding="utf-8",
+            )
+            schema = load_env_schema(schema_path)
+
+            valid = parse_env_text("LOW_PORT=1\nHIGH_PORT=65535\n")
+            self.assertEqual(validate_against_schema(valid, schema), [])
+
+            invalid = parse_env_text("LOW_PORT=0\nHIGH_PORT=65536\n")
+            findings = validate_against_schema(invalid, schema)
+            self.assertEqual(
+                [(f.key, f.code) for f in findings],
+                [("LOW_PORT", "SCHEMA_INVALID_TYPE"), ("HIGH_PORT", "SCHEMA_INVALID_TYPE")],
+            )
+
+    def test_rejects_duplicate_schema_variable_keys_yaml_and_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dup_yaml = root / "dup.yaml"
+            dup_yaml.write_text(
+                "variables:\n"
+                "  PORT:\n"
+                "    type: port\n"
+                "  PORT:\n"
+                "    type: string\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "duplicate key"):
+                load_env_schema(dup_yaml)
+
+            dup_json = root / "dup.json"
+            dup_json.write_text(
+                '{"variables": {"PORT": {"type": "port"}, "PORT": {"type": "string"}}}',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate key"):
+                load_env_schema(dup_json)
+
+            env_file = root / ".env"
+            env_file.write_text("PORT=8080\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["check", "--env", str(env_file), "--schema", str(dup_yaml)]), 2)
+
+    def test_rejects_inverted_and_negative_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inv_num = root / "inverted_num.yaml"
+            inv_num.write_text(
+                "variables:\n"
+                "  TIMEOUT:\n"
+                "    type: integer\n"
+                "    minimum: 60\n"
+                "    maximum: 10\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "minimum"):
+                load_env_schema(inv_num)
+
+            inv_len = root / "inverted_len.yaml"
+            inv_len.write_text(
+                "variables:\n"
+                "  TOKEN:\n"
+                "    type: string\n"
+                "    min_length: 20\n"
+                "    max_length: 5\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "min_length"):
+                load_env_schema(inv_len)
+
+            neg_len = root / "neg_len.yaml"
+            neg_len.write_text(
+                "variables:\n"
+                "  TOKEN:\n"
+                "    type: string\n"
+                "    min_length: -1\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "negative"):
+                load_env_schema(neg_len)
+
+    def test_rejects_invalid_regex_pattern_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_regex = root / "bad_regex.yaml"
+            bad_regex.write_text(
+                "variables:\n"
+                "  API_KEY:\n"
+                "    type: string\n"
+                '    pattern: "[unclosed"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Invalid regex pattern"):
+                load_env_schema(bad_regex)
+
+            env_file = root / ".env"
+            env_file.write_text("API_KEY=abc\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["check", "--env", str(env_file), "--schema", str(bad_regex)]), 2)
+
+    def test_rejects_unsupported_yaml_constructs_while_allowing_quoted_symbols(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_samples = {
+                "anchor": "variables:\n  A: &ref\n    type: string\n",
+                "alias": "variables:\n  A:\n    type: *ref\n",
+                "tag": "variables:\n  A:\n    type: !custom string\n",
+                "block_scalar": "variables:\n  A:\n    pattern: |\n      hello\n",
+                "multidoc": "---\nvariables:\n  A:\n    type: string\n",
+                "unclosed_list": "variables:\n  A:\n    allowed: [a, b\n",
+            }
+            for name, payload in bad_samples.items():
+                p = root / f"{name}.yaml"
+                p.write_text(payload, encoding="utf-8")
+                with self.subTest(construct=name):
+                    with self.assertRaises(ValueError):
+                        load_env_schema(p)
+
+            # Quoted special characters (like regex quantifiers/stars/bangs) must still load cleanly.
+            quoted_ok = root / "quoted_ok.yaml"
+            quoted_ok.write_text(
+                "variables:\n"
+                "  SPECIAL:\n"
+                "    type: string\n"
+                '    pattern: "^[a-z*!&#|]+$"\n',
+                encoding="utf-8",
+            )
+            loaded = load_env_schema(quoted_ok)
+            self.assertEqual(loaded.variables["SPECIAL"].pattern, "^[a-z*!&#|]+$")
+
+    def test_invalid_typed_field_redacts_sensitive_value(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema_path = root / "schema.yaml"
+            schema_path.write_text(
+                "variables:\n"
+                "  DB_PORT:\n"
+                "    required: true\n"
+                "    type: port\n"
+                "  SERVICE_SECRET:\n"
+                "    required: true\n"
+                "    type: string\n"
+                '    pattern: "^sec_[0-9]+$"\n'
+                "    min_length: 12\n",
+                encoding="utf-8",
+            )
+            secret_a = "SensitiveInvalidPortSecret999"
+            secret_b = "RawSensitiveSecretWith#HashAndStuff"
+            env_path = root / ".env"
+            env_path.write_text(
+                f'DB_PORT="{secret_a}"\nSERVICE_SECRET="{secret_b}"\n',
+                encoding="utf-8",
+            )
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = main(["check", "--env", str(env_path), "--schema", str(schema_path), "--json"])
+            self.assertEqual(rc, 1)
+            rendered = out.getvalue()
+            self.assertNotIn(secret_a, rendered)
+            self.assertNotIn(secret_b, rendered)
+
+    def test_quoted_hash_preserves_literal_content_across_parser_and_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            schema_path = root / "schema.yaml"
+            schema_path.write_text(
+                "variables:\n"
+                "  API_PASS:\n"
+                "    required: true\n"
+                "    type: string\n"
+                '    pattern: "^abc#123#xyz$"\n'
+                "  SINGLE_TAG:\n"
+                "    required: true\n"
+                "    type: string\n"
+                "    allowed: ['x # y']\n",
+                encoding="utf-8",
+            )
+            schema = load_env_schema(schema_path)
+            parsed = parse_env_text("API_PASS=\"abc#123#xyz\"\nSINGLE_TAG='x # y'\n")
+            self.assertEqual(parsed.entries["API_PASS"].value, "abc#123#xyz")
+            self.assertEqual(parsed.entries["SINGLE_TAG"].value, "x # y")
+            self.assertEqual(validate_against_schema(parsed, schema), [])
 
 
 if __name__ == "__main__":

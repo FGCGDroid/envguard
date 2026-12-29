@@ -13,7 +13,7 @@ Validate `.env` files, detect configuration drift, and generate masked environme
 ## Features
 
 - **Secret detection (full redaction by default):** Flags real-looking credentials for Anthropic, OpenAI, GitHub, AWS, Google Cloud, Stripe, Slack, and generic high-risk token prefixes while ignoring common placeholders (`changeme`, `your_api_key_here`, `<YOUR_KEY>`, etc.). Detected credentials default to `[REDACTED]` (with optional opt-in `--mask-mode partial`).
-- **Typed configuration validation (`--schema`):** Validates `.env` entries against YAML or JSON environment schemas (`required`, `type` for `string`/`integer`/`number`/`boolean`/`url`/`port`, `minimum`/`maximum`, `min_length`/`max_length`, `pattern`, `allowed`, and `allow_extra: false`) without leaking raw values in error messages.
+- **Typed configuration validation (`--schema`):** Validates `.env` entries against strict YAML or JSON environment schemas (`required`, exact `Decimal`/`int` precision for `integer`/`number`/`port` bounds and `allowed` lists beyond float53, `min_length`/`max_length`, `pattern`, `allow_extra: false`, duplicate-key rejection, unsupported-YAML rejection) without leaking raw values in error messages.
 - **Schema parity (`diff`):** Compares `.env` against `.env.example` to find missing required keys or undocumented extra keys.
 - **Safe template generation (`generate-example`):** Turns an existing `.env` file into a clean `.env.example`, redacting secrets and sensitive keys (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`, credentials-in-URLs) into placeholders while preserving safe defaults.
 - **Syntax & hygiene checks:** Detects duplicate keys, malformed lines, unquoted values with inline `#` comments, empty values, and checks whether `.env` is ignored in `.gitignore`.
@@ -154,7 +154,7 @@ Measured locally on Python 3.12.10 (Windows 11, 3 warmup + 20 timed trials):
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **32 passed in 0.66s** |
+| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **40 passed in 1.51s** |
 | 500-key `.env` full audit | **median 8.77 ms** (`p95 9.07 ms`) |
 
 ## Pre-commit Hook
