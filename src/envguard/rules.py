@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from envguard.parser import EnvEntry, Finding, ParseResult, parse_env_file
+from envguard.schema import EnvSchema, validate_against_schema
 
 _SECRET_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("ANTHROPIC_KEY", "Anthropic API key", re.compile(r"^sk-ant-[A-Za-z0-9_-]{16,}$")),
@@ -80,11 +81,17 @@ class AuditReport:
         }
 
 
-def mask_secret(value: str) -> str:
-    """Mask a secret value so logs never expose full credentials."""
-    if len(value) <= 10:
-        return "*" * len(value)
-    return f"{value[:6]}...{value[-4:]}"
+def mask_secret(value: str, *, mode: str = "redact") -> str:
+    """Mask a secret value safely (full ``[REDACTED]`` by default; ``partial`` is opt-in)."""
+    if not value:
+        return ""
+    if mode == "partial":
+        if len(value) <= 10:
+            return "*" * len(value)
+        return f"{value[:4]}...{value[-2:]}"
+    if mode != "redact":
+        raise ValueError(f"Unsupported mask mode: {mode!r} (expected 'redact' or 'partial')")
+    return "[REDACTED]"
 
 
 def is_placeholder(value: str) -> bool:
@@ -97,7 +104,7 @@ def is_placeholder(value: str) -> bool:
     return len(set(lowered)) <= 2 and len(lowered) >= 4
 
 
-def scan_entry_for_secret(entry: EnvEntry) -> Finding | None:
+def scan_entry_for_secret(entry: EnvEntry, *, mask_mode: str = "redact") -> Finding | None:
     """Check a single parsed entry against known credential patterns."""
     val = entry.value.strip()
     if is_placeholder(val):
@@ -105,22 +112,23 @@ def scan_entry_for_secret(entry: EnvEntry) -> Finding | None:
 
     for rule_code, label, pattern in _SECRET_RULES:
         if pattern.match(val):
+            masked = mask_secret(val, mode=mask_mode)
             return Finding(
                 code=f"SECRET_{rule_code}",
                 severity="error",
-                message=f"Potential {label} detected in '{entry.key}' ({mask_secret(val)}).",
+                message=f"Potential {label} detected in '{entry.key}' ({masked}).",
                 line=entry.line,
                 key=entry.key,
             )
     return None
 
 
-def scan_for_secrets(path: Path) -> list[Finding]:
+def scan_for_secrets(path: Path, *, mask_mode: str = "redact") -> list[Finding]:
     """Scan a dotenv file and return all potential secret findings."""
     parsed = parse_env_file(path)
     findings = list(parsed.findings)
     for entry in parsed.ordered_entries:
-        secret_finding = scan_entry_for_secret(entry)
+        secret_finding = scan_entry_for_secret(entry, mask_mode=mask_mode)
         if secret_finding is not None:
             findings.append(secret_finding)
     return findings
@@ -177,8 +185,11 @@ def audit_env(
     env_path: Path,
     example_path: Path | None = None,
     gitignore_path: Path | None = None,
+    schema: EnvSchema | None = None,
+    *,
+    mask_mode: str = "redact",
 ) -> AuditReport:
-    """Run a comprehensive audit on a .env file and optional template/.gitignore."""
+    """Run a comprehensive audit on a .env file and optional template/schema/.gitignore."""
     report = AuditReport()
     if not env_path.exists():
         report.findings.append(
@@ -195,9 +206,12 @@ def audit_env(
     report.findings.extend(_collect_empty_value_findings(parsed))
 
     for entry in parsed.ordered_entries:
-        secret = scan_entry_for_secret(entry)
+        secret = scan_entry_for_secret(entry, mask_mode=mask_mode)
         if secret is not None:
             report.findings.append(secret)
+
+    if schema is not None:
+        report.findings.extend(validate_against_schema(parsed, schema))
 
     if example_path is not None:
         if not example_path.exists():

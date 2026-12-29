@@ -174,6 +174,9 @@ class TestCLI(unittest.TestCase):
                 rc_scan = main(["scan-secrets", str(env_file), "--json"])
             self.assertEqual(rc_scan, 1)
             self.assertNotIn(secret, out.getvalue())
+            self.assertNotIn(secret[:6], out.getvalue())
+            self.assertNotIn(secret[-4:], out.getvalue())
+            self.assertIn("[REDACTED]", out.getvalue())
             self.assertNotIn(secret, err.getvalue())
 
             out_chk, err_chk = io.StringIO(), io.StringIO()
@@ -181,7 +184,17 @@ class TestCLI(unittest.TestCase):
                 rc_chk = main(["check", "--env", str(env_file), "--json"])
             self.assertEqual(rc_chk, 1)
             self.assertNotIn(secret, out_chk.getvalue())
+            self.assertNotIn(secret[:6], out_chk.getvalue())
+            self.assertNotIn(secret[-4:], out_chk.getvalue())
+            self.assertIn("[REDACTED]", out_chk.getvalue())
             self.assertNotIn(secret, err_chk.getvalue())
+
+            out_partial = io.StringIO()
+            with contextlib.redirect_stdout(out_partial):
+                rc_part = main(["check", "--env", str(env_file), "--mask-mode", "partial", "--json"])
+            self.assertEqual(rc_part, 1)
+            self.assertNotIn(secret, out_partial.getvalue())
+            self.assertNotIn("[REDACTED]", out_partial.getvalue())
 
     def test_secret_never_appears_in_github_annotations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

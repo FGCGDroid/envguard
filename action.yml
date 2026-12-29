@@ -22,6 +22,10 @@ inputs:
     description: "Optional .env.example path for check mode"
     required: false
     default: ""
+  schema-file:
+    description: "Optional typed YAML/JSON schema path for check mode"
+    required: false
+    default: ""
   gitignore-file:
     description: "Optional .gitignore path for check mode"
     required: false
@@ -51,6 +55,9 @@ runs:
           args=(check --env "${{ inputs.env-file }}" --format github)
           if [ -n "${{ inputs.example-file }}" ]; then
             args+=(--example "${{ inputs.example-file }}")
+          fi
+          if [ -n "${{ inputs.schema-file }}" ]; then
+            args+=(--schema "${{ inputs.schema-file }}")
           fi
           if [ -n "${{ inputs.gitignore-file }}" ]; then
             args+=(--gitignore "${{ inputs.gitignore-file }}")

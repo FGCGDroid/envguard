@@ -16,6 +16,7 @@ from envguard.rules import (
     generate_example,
     scan_for_secrets,
 )
+from envguard.schema import load_env_schema
 
 
 def _format_findings(findings: list[Finding], file_label: str | None = None) -> str:
@@ -63,10 +64,24 @@ def _exit_code_for_report(report: AuditReport, strict: bool) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     """Execute the 'check' subcommand."""
+    schema = None
+    if getattr(args, "schema", None):
+        schema_path = Path(args.schema)
+        if not schema_path.exists():
+            print(f"Error: schema file not found: {schema_path}", file=sys.stderr)
+            return 2
+        try:
+            schema = load_env_schema(schema_path)
+        except ValueError as exc:
+            print(f"Error: invalid schema file {schema_path}: {exc}", file=sys.stderr)
+            return 2
+
     report = audit_env(
         env_path=Path(args.env),
         example_path=Path(args.example) if args.example else None,
         gitignore_path=Path(args.gitignore) if args.gitignore else None,
+        schema=schema,
+        mask_mode=getattr(args, "mask_mode", "redact"),
     )
     fmt = _resolve_output_format(args)
     if fmt == "json":
@@ -110,7 +125,10 @@ def _cmd_scan_secrets(args: argparse.Namespace) -> int:
         print(f"Error: file not found: {missing[0]}", file=sys.stderr)
         return 2
 
-    per_file: list[tuple[Path, list[Finding]]] = [(t, scan_for_secrets(t)) for t in targets]
+    mask_mode = getattr(args, "mask_mode", "redact")
+    per_file: list[tuple[Path, list[Finding]]] = [
+        (t, scan_for_secrets(t, mask_mode=mask_mode)) for t in targets
+    ]
     all_findings = [item for _, flist in per_file for item in flist]
     fmt = _resolve_output_format(args)
 
@@ -180,7 +198,14 @@ def build_parser() -> argparse.ArgumentParser:
     check_p = subparsers.add_parser("check", help="Run full audit on a .env file.")
     check_p.add_argument("--env", default=".env", help="Path to .env file (default: .env)")
     check_p.add_argument("--example", default=None, help="Optional path to .env.example")
+    check_p.add_argument("--schema", default=None, help="Optional YAML/JSON typed validation schema")
     check_p.add_argument("--gitignore", default=None, help="Optional path to .gitignore")
+    check_p.add_argument(
+        "--mask-mode",
+        choices=("redact", "partial"),
+        default="redact",
+        help="Secret masking mode in diagnostics (default: redact -> [REDACTED])",
+    )
     check_p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
     check_p.add_argument("--json", action="store_true", help="Output JSON report")
     check_p.add_argument(
@@ -200,6 +225,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan_p = subparsers.add_parser("scan-secrets", help="Scan one or more files for leaked credentials.")
     scan_p.add_argument("files", nargs="+", help="Path(s) to scan (e.g. .env.example)")
+    scan_p.add_argument(
+        "--mask-mode",
+        choices=("redact", "partial"),
+        default="redact",
+        help="Secret masking mode in diagnostics (default: redact -> [REDACTED])",
+    )
     scan_p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
     scan_p.add_argument("--json", action="store_true", help="Output JSON report")
     scan_p.add_argument(

@@ -26,10 +26,17 @@ def _synth(*parts: str) -> str:
 
 
 class TestRules(unittest.TestCase):
-    def test_mask_secret_hides_middle(self) -> None:
-        masked = mask_secret("1234567890abcdef")
-        self.assertEqual(masked, "123456...cdef")
-        self.assertEqual(mask_secret("short"), "*****")
+    def test_default_mask_never_exposes_fragments(self) -> None:
+        secret = "ExampleValue12345"
+        result = mask_secret(secret)
+        self.assertEqual(result, "[REDACTED]")
+        self.assertNotIn(secret[:6], result)
+        self.assertNotIn(secret[-4:], result)
+        self.assertEqual(mask_secret(""), "")
+        self.assertEqual(mask_secret("1234567890abcdef", mode="partial"), "1234...ef")
+        self.assertEqual(mask_secret("short", mode="partial"), "*****")
+        with self.assertRaises(ValueError):
+            mask_secret(secret, mode="invalid")
 
     def test_placeholder_values_are_ignored(self) -> None:
         self.assertTrue(is_placeholder("your_api_key_here"))

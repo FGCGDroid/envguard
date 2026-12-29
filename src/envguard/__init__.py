@@ -11,21 +11,31 @@ from envguard.rules import (
     mask_secret,
     scan_for_secrets,
 )
+from envguard.schema import (
+    EnvSchema,
+    VariableSchema,
+    load_env_schema,
+    validate_against_schema,
+)
 
 __all__ = [
     "AuditReport",
     "DiffResult",
     "EnvEntry",
+    "EnvSchema",
     "Finding",
     "ParseResult",
+    "VariableSchema",
     "audit_env",
     "diff_env_files",
     "generate_example",
     "is_env_gitignored",
+    "load_env_schema",
     "mask_secret",
     "parse_env_file",
     "parse_env_text",
     "scan_for_secrets",
+    "validate_against_schema",
 ]
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
