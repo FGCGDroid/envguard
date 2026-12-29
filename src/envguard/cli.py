@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -29,6 +30,53 @@ def _format_findings(findings: list[Finding], file_label: str | None = None) -> 
         loc = f"line {item.line}" if item.line > 0 else "global"
         lines.append(f"{prefix}[{item.severity.upper()}] ({loc}) {item.code}: {item.message}")
     return "\n".join(lines)
+
+
+def _format_sarif(findings_by_file: list[tuple[str, list[Finding]]]) -> str:
+    """Serialize findings as SARIF 2.1.0 without exposing secret fragments."""
+    results = []
+    rules: dict[str, dict[str, object]] = {}
+    level_by_severity = {"error": "error", "warning": "warning", "info": "note"}
+
+    for file_path, findings in findings_by_file:
+        artifact_uri = Path(os.path.relpath(file_path, Path.cwd())).as_posix()
+        for item in findings:
+            rules.setdefault(
+                item.code,
+                {"id": item.code, "shortDescription": {"text": item.code.replace("_", " ").title()}},
+            )
+            location: dict[str, object] = {
+                "physicalLocation": {"artifactLocation": {"uri": artifact_uri}}
+            }
+            if item.line > 0:
+                location["physicalLocation"]["region"] = {"startLine": item.line}
+            results.append(
+                {
+                    "ruleId": item.code,
+                    "level": level_by_severity.get(item.severity, "warning"),
+                    "message": {"text": item.message},
+                    "locations": [location],
+                }
+            )
+
+    payload = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "envguard",
+                        "version": __version__,
+                        "informationUri": "https://github.com/anjalisrgi/envguard",
+                        "rules": list(rules.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(payload, indent=2)
 
 
 def _escape_github_data(text: str) -> str:
@@ -76,20 +124,24 @@ def _cmd_check(args: argparse.Namespace) -> int:
             print(f"Error: invalid schema file {schema_path}: {exc}", file=sys.stderr)
             return 2
 
+    fmt = _resolve_output_format(args)
     report = audit_env(
         env_path=Path(args.env),
         example_path=Path(args.example) if args.example else None,
         gitignore_path=Path(args.gitignore) if args.gitignore else None,
         schema=schema,
-        mask_mode=getattr(args, "mask_mode", "redact"),
+        # SARIF is commonly uploaded to shared CI logs and must never contain
+        # partial secret fragments, even when the caller opts into partial CLI masking.
+        mask_mode="redact" if fmt == "sarif" else getattr(args, "mask_mode", "redact"),
     )
-    fmt = _resolve_output_format(args)
     if fmt == "json":
         print(json.dumps(report.to_dict(), indent=2))
     elif fmt == "github":
         annotations = _format_github_annotations(report.findings, str(args.env))
         if annotations:
             print(annotations)
+    elif fmt == "sarif":
+        print(_format_sarif([(str(args.env), report.findings)]))
     else:
         print(_format_findings(report.findings))
     return _exit_code_for_report(report, args.strict)
@@ -125,13 +177,12 @@ def _cmd_scan_secrets(args: argparse.Namespace) -> int:
         print(f"Error: file not found: {missing[0]}", file=sys.stderr)
         return 2
 
-    mask_mode = getattr(args, "mask_mode", "redact")
+    fmt = _resolve_output_format(args)
+    mask_mode = "redact" if fmt == "sarif" else getattr(args, "mask_mode", "redact")
     per_file: list[tuple[Path, list[Finding]]] = [
         (t, scan_for_secrets(t, mask_mode=mask_mode)) for t in targets
     ]
     all_findings = [item for _, flist in per_file for item in flist]
-    fmt = _resolve_output_format(args)
-
     if fmt == "json":
         if len(targets) == 1:
             payload = {"findings": [f.to_dict() for f in all_findings]}
@@ -147,6 +198,8 @@ def _cmd_scan_secrets(args: argparse.Namespace) -> int:
         ]
         if chunks:
             print("\n".join(chunks))
+    elif fmt == "sarif":
+        print(_format_sarif([(str(t), flist) for t, flist in per_file]))
     else:
         if len(targets) == 1:
             print(_format_findings(all_findings))
@@ -210,7 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     check_p.add_argument("--json", action="store_true", help="Output JSON report")
     check_p.add_argument(
         "--format",
-        choices=("text", "json", "github"),
+        choices=("text", "json", "github", "sarif"),
         default="text",
         help="Output format (default: text)",
     )
@@ -235,7 +288,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--json", action="store_true", help="Output JSON report")
     scan_p.add_argument(
         "--format",
-        choices=("text", "json", "github"),
+        choices=("text", "json", "github", "sarif"),
         default="text",
         help="Output format (default: text)",
     )
