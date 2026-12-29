@@ -22,6 +22,8 @@ Validate `.env` files, detect configuration drift, and generate masked environme
 
 ## Installation
 
+*(PyPI package name: `envguard-cli` via [publish.yml](.github/workflows/publish.yml); CLI command: `envguard`)*
+
 Install directly from the `v0.3.0` GitHub Release:
 
 ```bash
