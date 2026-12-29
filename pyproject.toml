@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "envguard-cli"
+name = "envfile-guard"
 version = "0.3.0"
 description = "Zero-dependency Python CLI and library to audit .env files, catch leaked API keys, and verify .env.example parity."
 readme = "README.md"

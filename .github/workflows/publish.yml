@@ -10,11 +10,11 @@ permissions:
 
 jobs:
   pypi-publish:
-    name: Build and publish envguard-cli to PyPI
+    name: Build and publish envfile-guard to PyPI
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/envguard-cli
+      url: https://pypi.org/p/envfile-guard
 
     steps:
       - uses: actions/checkout@v4
