@@ -12,7 +12,8 @@ Validate `.env` files, detect configuration drift, and generate masked environme
 
 ## Features
 
-- **Secret detection (masked output):** Flags real-looking credentials for Anthropic, OpenAI, GitHub, AWS, Google Cloud, Stripe, Slack, and generic high-risk token prefixes while ignoring common placeholders (`changeme`, `your_api_key_here`, `<YOUR_KEY>`, etc.). Secret values are always masked in output.
+- **Secret detection (full redaction by default):** Flags real-looking credentials for Anthropic, OpenAI, GitHub, AWS, Google Cloud, Stripe, Slack, and generic high-risk token prefixes while ignoring common placeholders (`changeme`, `your_api_key_here`, `<YOUR_KEY>`, etc.). Detected credentials default to `[REDACTED]` (with optional opt-in `--mask-mode partial`).
+- **Typed configuration validation (`--schema`):** Validates `.env` entries against YAML or JSON environment schemas (`required`, `type` for `string`/`integer`/`number`/`boolean`/`url`/`port`, `minimum`/`maximum`, `min_length`/`max_length`, `pattern`, `allowed`, and `allow_extra: false`) without leaking raw values in error messages.
 - **Schema parity (`diff`):** Compares `.env` against `.env.example` to find missing required keys or undocumented extra keys.
 - **Safe template generation (`generate-example`):** Turns an existing `.env` file into a clean `.env.example`, redacting secrets and sensitive keys (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`, credentials-in-URLs) into placeholders while preserving safe defaults.
 - **Syntax & hygiene checks:** Detects duplicate keys, malformed lines, unquoted values with inline `#` comments, empty values, and checks whether `.env` is ignored in `.gitignore`.
@@ -21,16 +22,16 @@ Validate `.env` files, detect configuration drift, and generate masked environme
 
 ## Installation
 
-Install directly from the `v0.2.1` GitHub Release:
+Install directly from the `v0.3.0` GitHub Release:
 
 ```bash
-pip install git+https://github.com/anjalisrgi/envguard.git@v0.2.1
+pip install git+https://github.com/anjalisrgi/envguard.git@v0.3.0
 ```
 
 Or run without installing globally via `uvx`:
 
 ```bash
-uvx --from git+https://github.com/anjalisrgi/envguard.git@v0.2.1 envguard --help
+uvx --from git+https://github.com/anjalisrgi/envguard.git@v0.3.0 envguard --help
 ```
 
 From a local checkout:
@@ -41,9 +42,27 @@ pip install -e .
 
 ## Quick Start (CLI)
 
-### Run a full audit on `.env`
+### Run a full audit on `.env` (with optional `.env.example` & typed schema)
 ```bash
-envguard check --env .env --example .env.example --gitignore .gitignore
+envguard check --env .env --example .env.example --schema env.schema.yaml --gitignore .gitignore
+```
+
+Example typed `env.schema.yaml`:
+
+```yaml
+environment: production
+variables:
+  DATABASE_URL:
+    required: true
+    type: url
+  TIMEOUT_SECONDS:
+    required: true
+    type: integer
+    minimum: 1
+    maximum: 60
+  DEBUG:
+    type: boolean
+    allowed: [false]
 ```
 
 ### Compare `.env` against `.env.example`
@@ -66,7 +85,7 @@ envguard generate-example --env .env --out .env.example
 Running `envguard check --env .env --example .env.example` catches leaked secrets alongside missing or undocumented keys while masking secret values:
 
 ```text
-[ERROR] (line 1) SECRET_OPENAI_KEY: Potential OpenAI API key detected in 'OPENAI_API_KEY' (sk-pro...3456).
+[ERROR] (line 1) SECRET_OPENAI_KEY: Potential OpenAI API key detected in 'OPENAI_API_KEY' ([REDACTED]).
 [ERROR] (global) MISSING_REQUIRED_KEY: Key 'DATABASE_URL' is defined in .env.example but missing from .env.
 [WARNING] (global) UNDOCUMENTED_KEY: Key 'DEBUG' exists in .env but is not documented in .env.example.
 ```
@@ -74,7 +93,7 @@ Running `envguard check --env .env --example .env.example` catches leaked secret
 Sample CI workflow annotation output (`envguard check --format github`):
 
 ```text
-::error file=.env,line=1::[SECRET_GITHUB_TOKEN] Potential GitHub personal access token detected in 'GITHUB_TOKEN' (ghp_12...1234).
+::error file=.env,line=1::[SECRET_GITHUB_TOKEN] Potential GitHub personal access token detected in 'GITHUB_TOKEN' ([REDACTED]).
 ::error file=.env::[MISSING_REQUIRED_KEY] Key 'DATABASE_URL' is defined in .env.example but missing from .env.
 ```
 
@@ -84,7 +103,7 @@ Validate production environment files in a lightweight CI container before start
 
 ```dockerfile
 FROM python:3.12-slim
-RUN pip install --no-cache-dir git+https://github.com/anjalisrgi/envguard.git@v0.2.1
+RUN pip install --no-cache-dir git+https://github.com/anjalisrgi/envguard.git@v0.3.0
 WORKDIR /app
 COPY .env.example .gitignore ./
 ```
@@ -121,7 +140,7 @@ flowchart LR
 
 - **Zero runtime dependencies:** Uses Python 3.10+ standard library only so CI and pre-commit hooks run with fast cold start and zero supply-chain bloat.
 - **Pattern + placeholder filtering:** Built-in detectors cover common provider prefixes while ignoring explicit placeholders (`changeme`, `your_api_key_here`, `<YOUR_KEY>`); project-specific internal token formats that don't match known prefixes or `*KEY`/`*SECRET`/`*TOKEN` heuristics are out of scope unless flagged via schema parity.
-- **Masked output across all surfaces:** Secret values are redacted (`prefix...suffix`) across terminal output, JSON reports, GitHub Actions annotations, generated `.env.example` templates, and error/exception messages.
+- **Full secret redaction by default:** `mask_secret()` returns `[REDACTED]` by default across terminal output, JSON reports, GitHub Actions annotations, generated `.env.example` templates, and error/exception messages so short/medium secret fragments are never leaked unless `--mask-mode partial` is explicitly opted into.
 
 ## Performance & Test Coverage
 
@@ -129,7 +148,7 @@ Measured locally on Python 3.12.10 (Windows 11, 3 warmup + 20 timed trials):
 
 | Metric | Measured Result |
 |---|---|
-| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **29 passed in 0.53s** |
+| Unit test suite (`python -X warn_default_encoding -W error::EncodingWarning -W error::ResourceWarning -m unittest discover -s tests -v`) | **32 passed in 0.66s** |
 | 500-key `.env` full audit | **median 8.77 ms** (`p95 9.07 ms`) |
 
 ## Pre-commit Hook
@@ -139,7 +158,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/anjalisrgi/envguard
-    rev: v0.2.1
+    rev: v0.3.0
     hooks:
       - id: envguard-scan-secrets
 ```
@@ -149,7 +168,7 @@ repos:
 Run directly in any workflow:
 
 ```yaml
-- uses: anjalisrgi/envguard@v0.2.1
+- uses: anjalisrgi/envguard@v0.3.0
   with:
     mode: scan-secrets
     files: .env.example

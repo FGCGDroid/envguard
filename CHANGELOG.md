@@ -4,6 +4,15 @@ All notable changes to `envguard` are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+### Added
+- Typed environment schema validation (`envguard check --schema`, `load_env_schema`, `validate_against_schema`) supporting both YAML and JSON specs (`required`, `type`: `string`/`integer`/`number`/`boolean`/`url`/`port`, `minimum`/`maximum`, `min_length`/`max_length`, `pattern`, `allowed`, and `allow_extra: false`) without leaking raw values on failure.
+- Explicit `--mask-mode {redact,partial}` CLI option (defaulting to `redact`) across `check` and `scan-secrets`, plus `schema-file` input in `action.yml`.
+
+### Security
+- Changed `mask_secret()` default output to full `"[REDACTED]"` (previously revealed up to 10 characters of 11-character secrets in `prefix...suffix` form) and added `test_default_mask_never_exposes_fragments`.
+
 ## [0.2.1] - 2026-12-22
 
 ### Added
