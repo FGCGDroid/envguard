@@ -17,7 +17,7 @@ Validate `.env` files, detect configuration drift, and generate masked environme
 - **Schema parity (`diff`):** Compares `.env` against `.env.example` to find missing required keys or undocumented extra keys.
 - **Safe template generation (`generate-example`):** Turns an existing `.env` file into a clean `.env.example`, redacting secrets and sensitive keys (`*_KEY`, `*_SECRET`, `*_TOKEN`, `*PASSWORD*`, credentials-in-URLs) into placeholders while preserving safe defaults.
 - **Syntax & hygiene checks:** Detects duplicate keys, malformed lines, unquoted values with inline `#` comments, empty values, and checks whether `.env` is ignored in `.gitignore`.
-- **CI & pre-commit native:** Supports `--json`, `--format github` workflow annotations, `--strict`, multi-file scanning, `.pre-commit-hooks.yaml`, and a composite GitHub Action (`action.yml`).
+- **CI & pre-commit native:** Supports `--json`, `--format github` workflow annotations, `--format sarif` (SARIF 2.1.0 for GitHub Code Scanning), `--strict`, multi-file scanning, `.pre-commit-hooks.yaml`, and a composite GitHub Action (`action.yml`). SARIF output always fully redacts detected secrets, even when partial masking is selected for terminal output.
 - **Zero runtime dependencies:** Uses only the Python 3.10+ standard library.
 
 ## Installation
@@ -80,6 +80,13 @@ envguard diff --env .env --example .env.example
 ```bash
 envguard scan-secrets .env.example .env.staging --strict --json
 ```
+
+### Export a SARIF report for GitHub Code Scanning
+```bash
+envguard check --env .env --example .env.example --format sarif > audit.sarif
+```
+
+Upload `audit.sarif` with `github/codeql-action/upload-sarif` and grant the job `security-events: write` permission. SARIF messages use full `[REDACTED]` masking so secret fragments are not sent to the code-scanning service.
 
 ### Generate a redacted `.env.example` from `.env`
 ```bash

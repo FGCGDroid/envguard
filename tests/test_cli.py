@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -195,6 +196,60 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(rc_part, 1)
             self.assertNotIn(secret, out_partial.getvalue())
             self.assertNotIn("[REDACTED]", out_partial.getvalue())
+
+    def test_check_sarif_output_is_valid_and_fully_redacts_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            secret = "".join(["sk-", "ant-", "api03-", "SarifLeakCheckSecretValue12345"])
+            env_file.write_text(f"ANTHROPIC_API_KEY={secret}\n", encoding="utf-8")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = main([
+                    "check", "--env", str(env_file), "--format", "sarif", "--mask-mode", "partial"
+                ])
+
+            self.assertEqual(rc, 1)
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["version"], "2.1.0")
+            self.assertEqual(len(payload["runs"]), 1)
+            run = payload["runs"][0]
+            self.assertEqual(run["tool"]["driver"]["name"], "envguard")
+            result = run["results"][0]
+            self.assertEqual(result["ruleId"], "SECRET_ANTHROPIC_KEY")
+            self.assertEqual(result["level"], "error")
+            self.assertEqual(result["message"]["text"].count("[REDACTED]"), 1)
+            physical = result["locations"][0]["physicalLocation"]
+            self.assertEqual(
+                physical["artifactLocation"]["uri"], os.path.relpath(env_file, Path.cwd()).replace(os.sep, "/")
+            )
+            self.assertEqual(physical["region"]["startLine"], 1)
+            self.assertNotIn(secret, out.getvalue())
+            self.assertNotIn(secret[:8], out.getvalue())
+            self.assertNotIn(secret[-8:], out.getvalue())
+
+    def test_scan_secrets_sarif_supports_multiple_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            clean = Path(tmp) / ".env.example"
+            dirty = Path(tmp) / ".env.staging"
+            secret = "".join(["gh", "p_", "SarifMultiFileSecret1234567890"])
+            clean.write_text("PORT=8000\n", encoding="utf-8")
+            dirty.write_text(f"GH_TOKEN={secret}\n", encoding="utf-8")
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = main(["scan-secrets", str(clean), str(dirty), "--format", "sarif"])
+
+            self.assertEqual(rc, 1)
+            payload = json.loads(out.getvalue())
+            results = payload["runs"][0]["results"]
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["ruleId"], "SECRET_GITHUB_TOKEN")
+            self.assertEqual(
+                results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+                os.path.relpath(dirty, Path.cwd()).replace(os.sep, "/"),
+            )
+            self.assertNotIn(secret, out.getvalue())
 
     def test_secret_never_appears_in_github_annotations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
