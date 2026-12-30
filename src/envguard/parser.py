@@ -148,14 +148,14 @@ def parse_env_text(text: str) -> ParseResult:
         line_no = idx + 1
         raw_line = lines[idx]
         idx += 1
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
+        leading_stripped = raw_line.lstrip()
+        if not leading_stripped or leading_stripped.startswith("#"):
             continue
 
         candidate = (
-            stripped[len(_EXPORT_PREFIX) :].lstrip()
-            if stripped.startswith(_EXPORT_PREFIX)
-            else stripped
+            leading_stripped[len(_EXPORT_PREFIX) :].lstrip()
+            if leading_stripped.startswith(_EXPORT_PREFIX)
+            else leading_stripped
         )
         if "=" not in candidate:
             result.findings.append(

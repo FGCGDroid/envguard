@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from envguard.cli import main
 from envguard.parser import parse_env_file, parse_env_text
 from envguard.rules import audit_env
-from envguard.schema import load_env_schema, validate_against_schema
+from envguard.schema import diff_env_schemas, load_env_schema, validate_against_schema
 
 
 class TestTypedSchemaValidation(unittest.TestCase):
@@ -348,6 +348,156 @@ class TestTypedSchemaValidation(unittest.TestCase):
             self.assertEqual(parsed.entries["API_PASS"].value, "abc#123#xyz")
             self.assertEqual(parsed.entries["SINGLE_TAG"].value, "x # y")
             self.assertEqual(validate_against_schema(parsed, schema), [])
+
+    def test_exact_decimal_boundary_comparison(self) -> None:
+        """Numeric limits retain precision."""
+        with tempfile.TemporaryDirectory() as tmp:
+            schema_path = Path(tmp) / "decimal.yaml"
+            schema_path.write_text(
+                "variables:\n"
+                "  THRESHOLD:\n"
+                "    required: true\n"
+                "    type: number\n"
+                "    minimum: 0.3\n"
+                "    maximum: 0.3\n"
+                "  BIG_ID:\n"
+                "    required: true\n"
+                "    type: integer\n"
+                "    minimum: 9007199254740992\n"
+                "    maximum: 9007199254740992\n",
+                encoding="utf-8",
+            )
+            schema = load_env_schema(schema_path)
+            self.assertEqual(
+                validate_against_schema(
+                    parse_env_text("THRESHOLD=0.3000\nBIG_ID=9007199254740992\n"), schema
+                ),
+                [],
+            )
+            bad = validate_against_schema(
+                parse_env_text("THRESHOLD=0.30000000000000001\nBIG_ID=9007199254740993\n"),
+                schema,
+            )
+            self.assertEqual(
+                [(f.key, f.code) for f in bad],
+                [("THRESHOLD", "SCHEMA_OUT_OF_RANGE"), ("BIG_ID", "SCHEMA_OUT_OF_RANGE")],
+            )
+
+    def test_secret_never_leaks_through_validation_errors(self) -> None:
+        """Schema failures must not expose original values."""
+        with tempfile.TemporaryDirectory() as tmp:
+            schema_path = Path(tmp) / "strict.yaml"
+            schema_path.write_text(
+                "allow_extra: false\n"
+                "variables:\n"
+                "  SECRET_PORT:\n"
+                "    required: true\n"
+                "    type: port\n"
+                "  SECRET_TOKEN:\n"
+                "    required: true\n"
+                "    type: string\n"
+                "    min_length: 40\n"
+                '    pattern: "^tok_[0-9]+$"\n'
+                "    allowed: [tok_12345]\n",
+                encoding="utf-8",
+            )
+            schema = load_env_schema(schema_path)
+            leaked_a = "SensitiveBadPort99999"
+            leaked_b = "RawSecretTokenPayload_XYZ"
+            leaked_c = "ExtraSecretKeyValue_ABC"
+            parsed = parse_env_text(
+                f"SECRET_PORT={leaked_a}\n"
+                f"SECRET_TOKEN={leaked_b}\n"
+                f"ROGUE={leaked_c}\n"
+            )
+            findings = validate_against_schema(parsed, schema)
+            self.assertGreaterEqual(len(findings), 4)
+            for finding in findings:
+                self.assertNotIn(leaked_a, finding.message)
+                self.assertNotIn(leaked_b, finding.message)
+                self.assertNotIn(leaked_c, finding.message)
+
+    def test_required_variable_dependency_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            schema_path = Path(tmp) / "deps.yaml"
+            schema_path.write_text(
+                "variables:\n"
+                "  STRIPE_API_KEY:\n"
+                "    type: string\n"
+                "    requires: [STRIPE_WEBHOOK_SECRET]\n"
+                "  STRIPE_WEBHOOK_SECRET:\n"
+                "    type: string\n",
+                encoding="utf-8",
+            )
+            schema = load_env_schema(schema_path)
+            # Neither set -> ok.
+            self.assertEqual(validate_against_schema(parse_env_text(""), schema), [])
+            # Trigger set without dependency -> SCHEMA_MISSING_DEPENDENCY.
+            bad = validate_against_schema(parse_env_text("STRIPE_API_KEY=sk_test_123\n"), schema)
+            self.assertEqual([(f.key, f.code) for f in bad], [("STRIPE_WEBHOOK_SECRET", "SCHEMA_MISSING_DEPENDENCY")])
+            # Both set -> ok.
+            ok = validate_against_schema(
+                parse_env_text("STRIPE_API_KEY=sk_test_123\nSTRIPE_WEBHOOK_SECRET=whsec_456\n"),
+                schema,
+            )
+            self.assertEqual(ok, [])
+
+    def test_schema_versioning_and_change_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            v1_path = root / "v1.yaml"
+            v2_compat_path = root / "v2_compat.yaml"
+            v2_break_path = root / "v2_break.yaml"
+            v1_path.write_text(
+                "schema_version: 1.0\n"
+                "variables:\n"
+                "  PORT:\n"
+                "    required: true\n"
+                "    type: integer\n"
+                "    minimum: 1000\n",
+                encoding="utf-8",
+            )
+            v2_compat_path.write_text(
+                "schema_version: 1.1\n"
+                "variables:\n"
+                "  PORT:\n"
+                "    required: true\n"
+                "    type: number\n"
+                "    minimum: 500\n"
+                "  LOG_LEVEL:\n"
+                "    type: string\n",
+                encoding="utf-8",
+            )
+            v2_break_path.write_text(
+                "schema_version: 2.0\n"
+                "allow_extra: false\n"
+                "variables:\n"
+                "  PORT:\n"
+                "    required: true\n"
+                "    type: integer\n"
+                "    minimum: 8000\n"
+                "    requires: [HOST]\n"
+                "  HOST:\n"
+                "    required: true\n"
+                "    type: string\n",
+                encoding="utf-8",
+            )
+            v1 = load_env_schema(v1_path)
+            v2_ok = load_env_schema(v2_compat_path)
+            v2_bad = load_env_schema(v2_break_path)
+
+            ok_report = diff_env_schemas(v1, v2_ok)
+            self.assertTrue(ok_report.is_compatible)
+            self.assertEqual(ok_report.old_version, "1.0")
+            self.assertEqual(ok_report.new_version, "1.1")
+
+            bad_report = diff_env_schemas(v1, v2_bad)
+            self.assertFalse(bad_report.is_compatible)
+            codes = {c.code for c in bad_report.changes if c.classification == "breaking"}
+            self.assertIn("SCHEMA_EXTRA_DISALLOWED", codes)
+            self.assertIn("SCHEMA_BOUND_TIGHTENED", codes)
+            self.assertIn("SCHEMA_DEPENDENCY_ADDED", codes)
+            self.assertIn("SCHEMA_VAR_ADDED", codes)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,10 @@ from envguard.parser import EnvEntry, Finding, ParseResult, parse_env_file, pars
 from envguard.rules import (
     AuditReport,
     DiffResult,
+    EnvironmentDriftReport,
     audit_env,
     diff_env_files,
+    diff_environments,
     generate_example,
     is_env_gitignored,
     mask_secret,
@@ -13,7 +15,10 @@ from envguard.rules import (
 )
 from envguard.schema import (
     EnvSchema,
+    SchemaDiffReport,
+    SchemaEvolutionChange,
     VariableSchema,
+    diff_env_schemas,
     load_env_schema,
     validate_against_schema,
 )
@@ -23,11 +28,16 @@ __all__ = [
     "DiffResult",
     "EnvEntry",
     "EnvSchema",
+    "EnvironmentDriftReport",
     "Finding",
     "ParseResult",
+    "SchemaDiffReport",
+    "SchemaEvolutionChange",
     "VariableSchema",
     "audit_env",
     "diff_env_files",
+    "diff_env_schemas",
+    "diff_environments",
     "generate_example",
     "is_env_gitignored",
     "load_env_schema",

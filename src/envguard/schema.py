@@ -34,6 +34,7 @@ class VariableSchema:
     pattern: str | None = None
     allowed: tuple[Any, ...] | None = None
     schemes: tuple[str, ...] | None = None
+    requires: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -41,8 +42,53 @@ class EnvSchema:
     """Typed schema specification for a target deployment environment."""
 
     environment: str | None = None
+    schema_version: str | None = None
     allow_extra: bool = True
     variables: dict[str, VariableSchema] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SchemaEvolutionChange:
+    """Classified configuration schema transition between two schema versions."""
+
+    code: str
+    classification: str  # "breaking" | "compatible"
+    key: str | None
+    message: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "code": self.code,
+            "classification": self.classification,
+            "key": self.key,
+            "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class SchemaDiffReport:
+    """Result of comparing two versioned ``EnvSchema`` definitions."""
+
+    old_version: str | None
+    new_version: str | None
+    changes: tuple[SchemaEvolutionChange, ...] = ()
+
+    @property
+    def breaking_count(self) -> int:
+        return sum(1 for c in self.changes if c.classification == "breaking")
+
+    @property
+    def is_compatible(self) -> bool:
+        return self.breaking_count == 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "old_version": self.old_version,
+            "new_version": self.new_version,
+            "compatible": self.is_compatible,
+            "breaking": self.breaking_count,
+            "changes": [c.to_dict() for c in self.changes],
+        }
 
 
 def _to_exact_decimal(value: Any, label: str = "value") -> Decimal:
@@ -291,6 +337,13 @@ def load_env_schema(path: Path) -> EnvSchema:
     if environment is not None and not isinstance(environment, str):
         raise ValueError("'environment' must be a string when specified.")
 
+    raw_version = raw.get("schema_version", raw.get("version"))
+    if raw_version is not None and (
+        isinstance(raw_version, bool) or not isinstance(raw_version, str | int | float)
+    ):
+        raise ValueError("'schema_version' must be a string or number when specified.")
+    schema_version = str(raw_version) if raw_version is not None else None
+
     allow_extra = raw.get("allow_extra", True)
     if not isinstance(allow_extra, bool):
         raise ValueError("'allow_extra' must be a boolean.")
@@ -366,6 +419,14 @@ def load_env_schema(path: Path) -> EnvSchema:
             raise ValueError(f"'schemes' for '{var_name}' must be a list.")
         schemes = tuple(str(s).lower() for s in schemes_raw) if schemes_raw is not None else None
 
+        requires_raw = spec.get("requires", spec.get("depends_on"))
+        if requires_raw is not None and (
+            not isinstance(requires_raw, list)
+            or not all(isinstance(item, str) and item.strip() for item in requires_raw)
+        ):
+            raise ValueError(f"'requires' for '{var_name}' must be a list of variable names.")
+        requires = tuple(item.strip() for item in requires_raw) if requires_raw is not None else ()
+
         variables[str(var_name)] = VariableSchema(
             name=str(var_name),
             required=raw_req,
@@ -377,9 +438,15 @@ def load_env_schema(path: Path) -> EnvSchema:
             pattern=pattern,
             allowed=allowed,
             schemes=schemes,
+            requires=requires,
         )
 
-    return EnvSchema(environment=environment, allow_extra=allow_extra, variables=variables)
+    return EnvSchema(
+        environment=environment,
+        schema_version=schema_version,
+        allow_extra=allow_extra,
+        variables=variables,
+    )
 
 
 def _coerce_value(raw_val: str, spec: VariableSchema) -> tuple[Any, str | None]:
@@ -578,6 +645,19 @@ def validate_against_schema(parsed: ParseResult, schema: EnvSchema) -> list[Find
                 )
             )
 
+        for dep in spec.requires:
+            dep_entry = parsed.entries.get(dep)
+            if dep_entry is None or not dep_entry.value.strip():
+                findings.append(
+                    Finding(
+                        code="SCHEMA_MISSING_DEPENDENCY",
+                        severity="error",
+                        message=f"Variable '{key}'{env_label} requires '{dep}' to be set and non-empty.",
+                        line=entry.line,
+                        key=dep,
+                    )
+                )
+
     if not schema.allow_extra:
         for entry in parsed.ordered_entries:
             if entry.key not in schema.variables:
@@ -592,3 +672,171 @@ def validate_against_schema(parsed: ParseResult, schema: EnvSchema) -> list[Find
                 )
 
     return findings
+
+
+def diff_env_schemas(old_schema: EnvSchema, new_schema: EnvSchema) -> SchemaDiffReport:
+    """Classify configuration schema changes across versions as breaking or compatible."""
+    changes: list[SchemaEvolutionChange] = []
+
+    if old_schema.allow_extra and not new_schema.allow_extra:
+        changes.append(
+            SchemaEvolutionChange(
+                code="SCHEMA_EXTRA_DISALLOWED",
+                classification="breaking",
+                key=None,
+                message="Schema switched 'allow_extra' from true to false.",
+            )
+        )
+    elif not old_schema.allow_extra and new_schema.allow_extra:
+        changes.append(
+            SchemaEvolutionChange(
+                code="SCHEMA_EXTRA_ALLOWED",
+                classification="compatible",
+                key=None,
+                message="Schema relaxed 'allow_extra' from false to true.",
+            )
+        )
+
+    for key in sorted(old_schema.variables):
+        if key not in new_schema.variables:
+            cls = "breaking" if not new_schema.allow_extra else "compatible"
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_VAR_REMOVED",
+                    classification=cls,
+                    key=key,
+                    message=f"Variable '{key}' removed from schema.",
+                )
+            )
+            continue
+
+        old_var = old_schema.variables[key]
+        new_var = new_schema.variables[key]
+        if not old_var.required and new_var.required:
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_VAR_BECAME_REQUIRED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Optional variable '{key}' became required.",
+                )
+            )
+        if old_var.var_type != new_var.var_type and not (
+            old_var.var_type == "integer" and new_var.var_type == "number"
+        ):
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_VAR_TYPE_CHANGED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Variable '{key}' type changed from '{old_var.var_type}' to '{new_var.var_type}'.",
+                )
+            )
+        if new_var.minimum is not None and (
+            old_var.minimum is None
+            or _to_exact_decimal(new_var.minimum) > _to_exact_decimal(old_var.minimum)
+        ):
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_BOUND_TIGHTENED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Minimum bound tightened for '{key}'.",
+                )
+            )
+        if new_var.maximum is not None and (
+            old_var.maximum is None
+            or _to_exact_decimal(new_var.maximum) < _to_exact_decimal(old_var.maximum)
+        ):
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_BOUND_TIGHTENED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Maximum bound tightened for '{key}'.",
+                )
+            )
+        if new_var.min_length is not None and (
+            old_var.min_length is None or new_var.min_length > old_var.min_length
+        ):
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_LENGTH_TIGHTENED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Minimum length tightened for '{key}'.",
+                )
+            )
+        if new_var.max_length is not None and (
+            old_var.max_length is None or new_var.max_length < old_var.max_length
+        ):
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_LENGTH_TIGHTENED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Maximum length tightened for '{key}'.",
+                )
+            )
+        if new_var.pattern is not None and old_var.pattern != new_var.pattern:
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_PATTERN_CHANGED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Regex pattern added or changed for '{key}'.",
+                )
+            )
+        if new_var.allowed is not None:
+            if old_var.allowed is None:
+                changes.append(
+                    SchemaEvolutionChange(
+                        code="SCHEMA_ALLOWED_RESTRICTED",
+                        classification="breaking",
+                        key=key,
+                        message=f"Restricted '{key}' to explicit allowed values.",
+                    )
+                )
+            else:
+                removed_vals = [v for v in old_var.allowed if v not in new_var.allowed]
+                if removed_vals:
+                    changes.append(
+                        SchemaEvolutionChange(
+                            code="SCHEMA_ALLOWED_REMOVED",
+                            classification="breaking",
+                            key=key,
+                            message=f"Removed previously allowed value(s) for '{key}'.",
+                        )
+                    )
+        added_deps = sorted(set(new_var.requires) - set(old_var.requires))
+        if added_deps:
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_DEPENDENCY_ADDED",
+                    classification="breaking",
+                    key=key,
+                    message=f"Variable '{key}' added new required dependency {added_deps!r}.",
+                )
+            )
+
+    for key in sorted(new_schema.variables):
+        if key not in old_schema.variables:
+            new_var = new_schema.variables[key]
+            changes.append(
+                SchemaEvolutionChange(
+                    code="SCHEMA_VAR_ADDED",
+                    classification="breaking" if new_var.required else "compatible",
+                    key=key,
+                    message=(
+                        f"Added new required variable '{key}'."
+                        if new_var.required
+                        else f"Added new optional variable '{key}'."
+                    ),
+                )
+            )
+
+    return SchemaDiffReport(
+        old_version=old_schema.schema_version,
+        new_version=new_schema.schema_version,
+        changes=tuple(changes),
+    )

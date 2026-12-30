@@ -310,6 +310,45 @@ class TestCLI(unittest.TestCase):
             self.assertNotIn(secret, err.getvalue())
             self.assertIn("LOG_LEVEL=info", written)
 
+    def test_cli_drift_and_schema_diff_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staging = root / ".env.staging"
+            prod = root / ".env.production"
+            s1 = root / "v1.yaml"
+            s2 = root / "v2.yaml"
+            staging.write_text("PORT=8000\nAPI_URL=https://staging.example.com\n", encoding="utf-8")
+            prod.write_text("PORT=8000\n", encoding="utf-8")
+            s1.write_text("schema_version: 1\nvariables:\n  PORT:\n    type: port\n", encoding="utf-8")
+            s2.write_text(
+                "schema_version: 2\nvariables:\n  PORT:\n    type: port\n  API_URL:\n    required: true\n    type: url\n",
+                encoding="utf-8",
+            )
+
+            out_drift = io.StringIO()
+            with contextlib.redirect_stdout(out_drift):
+                rc_drift = main([
+                    "drift",
+                    "--source",
+                    str(staging),
+                    "--target",
+                    str(prod),
+                    "--schema",
+                    str(s2),
+                    "--json",
+                ])
+            self.assertEqual(rc_drift, 1)
+            payload = json.loads(out_drift.getvalue())
+            self.assertEqual(payload["missing_in_target"], ["API_URL"])
+
+            out_sdiff = io.StringIO()
+            with contextlib.redirect_stdout(out_sdiff):
+                rc_sdiff = main(["schema-diff", "--old", str(s1), "--new", str(s2), "--json"])
+            self.assertEqual(rc_sdiff, 1)
+            sd_payload = json.loads(out_sdiff.getvalue())
+            self.assertFalse(sd_payload["compatible"])
+            self.assertEqual(sd_payload["breaking"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

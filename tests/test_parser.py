@@ -1,5 +1,6 @@
 """Unit tests for envguard.parser."""
 
+import random
 import sys
 from pathlib import Path
 import tempfile
@@ -128,6 +129,69 @@ class TestParser(unittest.TestCase):
         self.assertLess(elapsed, 2.0)
         codes = {f.code for f in res.findings}
         self.assertEqual(codes, {"MALFORMED_LINE", "INVALID_KEY", "UNCLOSED_QUOTE"})
+
+    def test_duplicate_keys_with_bom_and_crlf(self) -> None:
+        """Duplicate detection survives platform-specific encoding."""
+        raw = "\ufeffAPI_MODE=staging\r\nPORT=8000\r\nAPI_MODE=production\r\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_bytes(raw.encode("utf-8"))
+            res = parse_env_file(env_path)
+        dup_findings = [f for f in res.findings if f.code == "DUPLICATE_KEY"]
+        self.assertEqual(len(dup_findings), 1)
+        self.assertEqual(dup_findings[0].key, "API_MODE")
+        self.assertEqual(dup_findings[0].line, 3)
+        self.assertEqual(res.entries["API_MODE"].value, "production")
+
+    def test_parser_handles_random_quoted_multiline_values(self) -> None:
+        """Generated valid inputs preserve expected values."""
+        rng = random.Random(20261230)
+        alphabet = "abcdefXYZ0123456789 _-#:/"
+        for trial in range(40):
+            expected: dict[str, str] = {}
+            lines: list[str] = []
+            for idx in range(5):
+                key = f"VAR_{trial}_{idx}"
+                n_lines = rng.randint(1, 4)
+                raw_segments = [
+                    "".join(rng.choice(alphabet) for _ in range(rng.randint(3, 18)))
+                    for _ in range(n_lines)
+                ]
+                val = "\n".join(raw_segments)
+                expected[key] = val
+                if idx % 2 == 0:
+                    encoded = (
+                        val.replace("\\", "\\\\")
+                        .replace('"', '\\"')
+                    )
+                    lines.append(f'{key}="{encoded}"')
+                else:
+                    lines.append(f"{key}='{val}'")
+            sep = "\r\n" if trial % 2 == 0 else "\n"
+            payload = ("\ufeff" if trial % 3 == 0 else "") + sep.join(lines) + sep
+            res = parse_env_text(payload)
+            self.assertEqual([f for f in res.findings if f.severity == "error"], [])
+            for key, exp_val in expected.items():
+                self.assertEqual(res.entries[key].value, exp_val)
+
+    def test_differential_dotenv_dialect_semantics(self) -> None:
+        """Verify documented dialect behavior across export, comments, escapes, and duplicates."""
+        payload = (
+            "export EXPORTED=yes\n"
+            "UNQUOTED_HASH=https://example.com#frag\n"
+            "WITH_COMMENT=hello # trailing comment\n"
+            'DOUBLE_ESCAPED="a\\nb\\tc"\n'
+            "SINGLE_LITERAL='a\\nb # kept'\n"
+            "DUP=first\n"
+            "DUP=second\n"
+        )
+        res = parse_env_text(payload)
+        self.assertEqual(res.entries["EXPORTED"].value, "yes")
+        self.assertEqual(res.entries["UNQUOTED_HASH"].value, "https://example.com#frag")
+        self.assertEqual(res.entries["WITH_COMMENT"].value, "hello")
+        self.assertEqual(res.entries["DOUBLE_ESCAPED"].value, "a\nb\tc")
+        self.assertEqual(res.entries["SINGLE_LITERAL"].value, r"a\nb # kept")
+        self.assertEqual(res.entries["DUP"].value, "second")
 
 
 if __name__ == "__main__":

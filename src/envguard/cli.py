@@ -14,10 +14,11 @@ from envguard.rules import (
     AuditReport,
     audit_env,
     diff_env_files,
+    diff_environments,
     generate_example,
     scan_for_secrets,
 )
-from envguard.schema import load_env_schema
+from envguard.schema import diff_env_schemas, load_env_schema
 
 
 def _format_findings(findings: list[Finding], file_label: str | None = None) -> str:
@@ -169,6 +170,70 @@ def _cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_drift(args: argparse.Namespace) -> int:
+    """Execute the 'drift' subcommand comparing two environment files."""
+    source_path = Path(args.source)
+    target_path = Path(args.target)
+    if not source_path.exists() or not target_path.exists():
+        missing = source_path if not source_path.exists() else target_path
+        print(f"Error: file not found: {missing}", file=sys.stderr)
+        return 2
+
+    schema = None
+    if getattr(args, "schema", None):
+        schema_path = Path(args.schema)
+        if not schema_path.exists():
+            print(f"Error: schema file not found: {schema_path}", file=sys.stderr)
+            return 2
+        try:
+            schema = load_env_schema(schema_path)
+        except ValueError as exc:
+            print(f"Error: invalid schema file {schema_path}: {exc}", file=sys.stderr)
+            return 2
+
+    drift = diff_environments(source_path, target_path, schema=schema)
+    fmt = _resolve_output_format(args)
+    if fmt == "json":
+        print(json.dumps(drift.to_dict(), indent=2))
+    elif fmt == "github":
+        annotations = _format_github_annotations(drift.findings, str(target_path))
+        if annotations:
+            print(annotations)
+    elif fmt == "sarif":
+        print(_format_sarif([(str(target_path), drift.findings)]))
+    else:
+        print(_format_findings(drift.findings))
+    if args.strict:
+        return 1 if drift.has_warnings_or_errors else 0
+    return 1 if drift.has_errors else 0
+
+
+def _cmd_schema_diff(args: argparse.Namespace) -> int:
+    """Execute the 'schema-diff' subcommand classifying schema transitions."""
+    old_path = Path(args.old)
+    new_path = Path(args.new)
+    for path in (old_path, new_path):
+        if not path.exists():
+            print(f"Error: schema file not found: {path}", file=sys.stderr)
+            return 2
+    try:
+        old_schema = load_env_schema(old_path)
+        new_schema = load_env_schema(new_path)
+    except ValueError as exc:
+        print(f"Error: invalid schema file: {exc}", file=sys.stderr)
+        return 2
+
+    report = diff_env_schemas(old_schema, new_schema)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    elif not report.changes:
+        print("No schema changes detected.")
+    else:
+        for ch in report.changes:
+            print(f"[{ch.classification.upper()}] {ch.code}: {ch.message}")
+    return 0 if report.is_compatible else 1
+
+
 def _cmd_scan_secrets(args: argparse.Namespace) -> int:
     """Execute the 'scan-secrets' subcommand across one or more files."""
     targets = [Path(p) for p in args.files]
@@ -275,6 +340,32 @@ def build_parser() -> argparse.ArgumentParser:
     diff_p.add_argument("--strict", action="store_true", help="Exit 1 on extra or empty keys too")
     diff_p.add_argument("--json", action="store_true", help="Output JSON report")
     diff_p.set_defaults(func=_cmd_diff)
+
+    drift_p = subparsers.add_parser(
+        "drift",
+        help="Compare two environment files (e.g. .env.staging vs .env.production) for drift.",
+    )
+    drift_p.add_argument("--source", required=True, help="Baseline environment file (e.g. .env.staging)")
+    drift_p.add_argument("--target", required=True, help="Target environment file (e.g. .env.production)")
+    drift_p.add_argument("--schema", default=None, help="Optional YAML/JSON typed validation schema")
+    drift_p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
+    drift_p.add_argument("--json", action="store_true", help="Output JSON report")
+    drift_p.add_argument(
+        "--format",
+        choices=("text", "json", "github", "sarif"),
+        default="text",
+        help="Output format (default: text)",
+    )
+    drift_p.set_defaults(func=_cmd_drift)
+
+    sdiff_p = subparsers.add_parser(
+        "schema-diff",
+        help="Classify breaking vs compatible changes between two schema versions.",
+    )
+    sdiff_p.add_argument("--old", required=True, help="Baseline YAML/JSON schema file")
+    sdiff_p.add_argument("--new", required=True, help="Candidate YAML/JSON schema file")
+    sdiff_p.add_argument("--json", action="store_true", help="Output JSON report")
+    sdiff_p.set_defaults(func=_cmd_schema_diff)
 
     scan_p = subparsers.add_parser("scan-secrets", help="Scan one or more files for leaked credentials.")
     scan_p.add_argument("files", nargs="+", help="Path(s) to scan (e.g. .env.example)")

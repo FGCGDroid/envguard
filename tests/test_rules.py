@@ -11,6 +11,7 @@ from envguard.parser import EnvEntry
 from envguard.rules import (
     audit_env,
     diff_env_files,
+    diff_environments,
     generate_example,
     is_env_gitignored,
     is_placeholder,
@@ -18,6 +19,7 @@ from envguard.rules import (
     scan_entry_for_secret,
     scan_for_secrets,
 )
+from envguard.schema import load_env_schema
 
 
 def _synth(*parts: str) -> str:
@@ -147,6 +149,51 @@ class TestRules(unittest.TestCase):
             redacted_all = generate_example(env_path, keep_safe_values=False)
             self.assertIn("APP_ENV=your_app_env_here", redacted_all)
             self.assertIn("PORT=your_port_here", redacted_all)
+
+    def test_configuration_drift_across_environments(self) -> None:
+        """Required configuration differences are detected."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staging = root / ".env.staging"
+            prod = root / ".env.production"
+            schema_path = root / "env.schema.yaml"
+            schema_path.write_text(
+                "environment: production\n"
+                "variables:\n"
+                "  DATABASE_URL:\n"
+                "    required: true\n"
+                "    type: url\n"
+                "  WORKERS:\n"
+                "    required: true\n"
+                "    type: integer\n"
+                "    minimum: 2\n"
+                "  FEATURE_FLAG:\n"
+                "    required: false\n"
+                "    type: boolean\n",
+                encoding="utf-8",
+            )
+            staging.write_text(
+                "DATABASE_URL=postgres://db.staging:5432/app\n"
+                "WORKERS=4\n"
+                "FEATURE_FLAG=true\n",
+                encoding="utf-8",
+            )
+            prod.write_text(
+                "DATABASE_URL=postgres://db.prod:5432/app\n"
+                "PROD_ONLY_FLAG=\n",
+                encoding="utf-8",
+            )
+            schema = load_env_schema(schema_path)
+            report = diff_environments(staging, prod, schema=schema)
+            self.assertEqual(report.missing_in_target, ["FEATURE_FLAG", "WORKERS"])
+            self.assertEqual(report.extra_in_target, ["PROD_ONLY_FLAG"])
+            self.assertEqual(report.empty_in_target, ["PROD_ONLY_FLAG"])
+            self.assertTrue(report.has_errors)
+            codes = {(f.key, f.code, f.severity) for f in report.findings}
+            self.assertIn(("WORKERS", "DRIFT_MISSING_KEY", "error"), codes)
+            self.assertIn(("FEATURE_FLAG", "DRIFT_MISSING_KEY", "warning"), codes)
+            self.assertIn(("PROD_ONLY_FLAG", "DRIFT_EXTRA_KEY", "warning"), codes)
+            self.assertIn(("WORKERS", "SCHEMA_MISSING_REQUIRED", "error"), codes)
 
 
 if __name__ == "__main__":

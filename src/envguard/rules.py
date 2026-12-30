@@ -51,6 +51,41 @@ class DiffResult:
         }
 
 
+@dataclass(frozen=True)
+class EnvironmentDriftReport:
+    """Comparison between two environment files (e.g. staging vs production)."""
+
+    source_name: str
+    target_name: str
+    missing_in_target: list[str]
+    extra_in_target: list[str]
+    empty_in_target: list[str]
+    findings: list[Finding] = field(default_factory=list)
+
+    @property
+    def has_errors(self) -> bool:
+        return any(f.severity == "error" for f in self.findings)
+
+    @property
+    def has_warnings_or_errors(self) -> bool:
+        return any(f.severity in ("error", "warning") for f in self.findings)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source": self.source_name,
+            "target": self.target_name,
+            "missing_in_target": self.missing_in_target,
+            "extra_in_target": self.extra_in_target,
+            "empty_in_target": self.empty_in_target,
+            "findings": [f.to_dict() for f in self.findings],
+            "summary": {
+                "errors": sum(1 for f in self.findings if f.severity == "error"),
+                "warnings": sum(1 for f in self.findings if f.severity == "warning"),
+                "info": sum(1 for f in self.findings if f.severity == "info"),
+            },
+        }
+
+
 @dataclass
 class AuditReport:
     """Combined audit report for a .env project setup."""
@@ -148,6 +183,82 @@ def diff_env_files(env_path: Path, example_path: Path) -> DiffResult:
         key for key, entry in env_parsed.entries.items() if not entry.value.strip()
     )
     return DiffResult(missing_in_env=missing, extra_in_env=extra, empty_in_env=empty)
+
+
+def diff_environments(
+    source_env_path: Path,
+    target_env_path: Path,
+    *,
+    schema: EnvSchema | None = None,
+) -> EnvironmentDriftReport:
+    """Detect configuration drift between two environment files (e.g. staging vs production)."""
+    source_parsed = parse_env_file(source_env_path)
+    target_parsed = parse_env_file(target_env_path)
+
+    source_keys = set(source_parsed.entries.keys())
+    target_keys = set(target_parsed.entries.keys())
+
+    missing = sorted(source_keys - target_keys)
+    extra = sorted(target_keys - source_keys)
+    empty = sorted(
+        key for key, entry in target_parsed.entries.items() if not entry.value.strip()
+    )
+
+    findings: list[Finding] = []
+    findings.extend(target_parsed.findings)
+
+    for key in missing:
+        is_optional = (
+            schema is not None
+            and key in schema.variables
+            and not schema.variables[key].required
+        )
+        findings.append(
+            Finding(
+                code="DRIFT_MISSING_KEY",
+                severity="warning" if is_optional else "error",
+                message=(
+                    f"Key '{key}' exists in {source_env_path.name} "
+                    f"but is missing from {target_env_path.name}."
+                ),
+                key=key,
+            )
+        )
+    for key in extra:
+        findings.append(
+            Finding(
+                code="DRIFT_EXTRA_KEY",
+                severity="warning",
+                message=(
+                    f"Key '{key}' exists in {target_env_path.name} "
+                    f"but not in {source_env_path.name}."
+                ),
+                line=target_parsed.entries[key].line,
+                key=key,
+            )
+        )
+    for key in empty:
+        findings.append(
+            Finding(
+                code="DRIFT_EMPTY_VALUE",
+                severity="warning",
+                message=f"Key '{key}' has an empty value in {target_env_path.name}.",
+                line=target_parsed.entries[key].line,
+                key=key,
+            )
+        )
+
+    if schema is not None:
+        findings.extend(validate_against_schema(target_parsed, schema))
+
+    return EnvironmentDriftReport(
+        source_name=source_env_path.name,
+        target_name=target_env_path.name,
+        missing_in_target=missing,
+        extra_in_target=extra,
+        empty_in_target=empty,
+        findings=findings,
+    )
 
 
 def is_env_gitignored(gitignore_path: Path, env_filename: str = ".env") -> bool:
